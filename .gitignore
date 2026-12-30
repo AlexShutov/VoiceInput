@@ -1,0 +1,16 @@
+# OS / temp / office locks
+.DS_Store
+Thumbs.db
+~$*
+*.tmp
+
+# Build outputs
+target/
+node_modules/
+dist/
+build/
+*.log
+
+# Local secrets
+.env
+*.local
