@@ -24,7 +24,7 @@
 ## Текущие ключевые точки проекта
 
 - Статус: **только план, код ещё не писался** (на 2026-12-31). Корневой план — `PLAN.md`; редакция с правками ревью GLM — `план glm/`; промпты уточнения — `уточнение плана/`.
-- Компоненты: `protocol/` (Rust crate `voiceinput-protocol` + спека), `server/` (`voice-input-server`, Rust, LaunchAgent), `mac-client/` (`VoiceInput.app`, Tauri 2 Rust+TS), `windows-client/` (`VoiceInput.exe`, Tauri 2 Rust+TS), `puck/` (ESP-IDF под ESP32-S3).
+- Компоненты: `protocol/` (Rust crate `voiceinput-protocol` + спека), `server/` (`voice-input-server`, Rust, LaunchAgent), `mac-client/` (`VoiceInput.app`, Tauri 2 Rust+TS), `windows-client/` (`VoiceInput.exe`, Tauri 2 Rust+TS), `puck/` (ESP-IDF под ESP32-S3). В каждой папке компонента есть свой локальный `AGENTS.md`/`CLAUDE.md` — читать при работе внутри компонента.
 - Сервер/хаб — **MacBook Pro 14″ M1 Pro, 16 ГБ RAM** (не Mac Studio: там DeepSeek); TinyASR CPU-only, пакет `en-ru-uk`; порт протокола **8720**.
 - Архив: FLAC lossless + SQLite (WAL, FTS5); аудио и тексты не покидают домашнюю LAN; токены в логи не печатать.
 - Шайба: Waveshare ESP32-S3-Touch-LCD-1.85B (8 МБ PSRAM, 16 МБ Flash); аудио stereo 16 кГц PCM16 по Wi-Fi, BLE только управление/пробуждение.
