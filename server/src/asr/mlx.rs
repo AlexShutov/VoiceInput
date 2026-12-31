@@ -79,7 +79,7 @@ impl MlxAsrEngine {
             .unwrap_or_default())
     }
 
-    fn ws_url(&self) -> String {
+    fn ws_url(&self, language: &str) -> String {
         let base = if let Some(rest) = self.base_url.strip_prefix("http://") {
             format!("ws://{rest}")
         } else if let Some(rest) = self.base_url.strip_prefix("https://") {
@@ -87,7 +87,11 @@ impl MlxAsrEngine {
         } else {
             self.base_url.clone()
         };
-        format!("{base}/v1/audio/transcriptions/realtime")
+        // Persistent TinyASR StreamingSession with explicit language (en default otherwise).
+        format!(
+            "{base}/v1/realtime?model={}&language={}",
+            self.model, language
+        )
     }
 }
 
@@ -148,16 +152,23 @@ impl AsrEngine for MlxAsrEngine {
     }
 
     async fn open_stream(&self, opts: StreamOptions) -> Result<Box<dyn AsrStream>, AsrError> {
-        let url = self.ws_url();
+        let url = self.ws_url(&opts.language);
         let (ws, _resp) = connect_async(&url)
             .await
             .map_err(|e| AsrError::new(format!("mlx realtime connect failed: {e}")))?;
         let (mut sink, mut stream) = ws.split();
         let cfg_msg = json!({
-            "model": self.model,
-            "language": opts.language,
-            "sample_rate": 16000,
-            "streaming": true,
+            "type": "session.update",
+            "session": {
+                "model": self.model,
+                "audio": {
+                    "input": {
+                        "format": {"type": "audio/pcm", "rate": 16000},
+                        "transcription": {"model": self.model},
+                        "turn_detection": null
+                    }
+                }
+            }
         });
         sink.send(Message::Text(cfg_msg.to_string().into()))
             .await
@@ -225,6 +236,8 @@ impl AsrEngine for MlxAsrEngine {
             warnings: Vec::new(),
             closed: false,
             send_buf: Vec::new(),
+            delta_checkpoints: Vec::new(),
+            last_auth_emit: std::time::Instant::now(),
         }))
     }
 
@@ -353,6 +366,31 @@ fn normalize_realtime_message(v: &Value) -> Option<MlxSinkMsg> {
     }
     if let Some(t) = v.get("type").and_then(|t| t.as_str()) {
         match t {
+            "session.updated" | "session.created" => {
+                if t == "session.updated" {
+                    return Some(MlxSinkMsg::Status("ready".into()));
+                }
+                return None;
+            }
+            "conversation.item.input_audio_transcription.delta" => {
+                let d = v.get("delta").and_then(|d| d.as_str()).unwrap_or("");
+                return Some(MlxSinkMsg::Delta(d.to_string()));
+            }
+            "conversation.item.input_audio_transcription.completed" => {
+                let text = v.get("transcript").and_then(|d| d.as_str()).unwrap_or("");
+                return Some(MlxSinkMsg::Complete(text.to_string()));
+            }
+            "error" => {
+                let msg = v
+                    .get("error")
+                    .and_then(|e| {
+                        e.get("message")
+                            .and_then(|m| m.as_str())
+                            .or_else(|| e.as_str())
+                    })
+                    .unwrap_or("realtime error");
+                return Some(MlxSinkMsg::Error(msg.to_string()));
+            }
             "delta" => {
                 let d = v.get("delta").and_then(|d| d.as_str()).unwrap_or("");
                 return Some(MlxSinkMsg::Delta(d.to_string()));
@@ -387,11 +425,103 @@ fn normalize_realtime_message(v: &Value) -> Option<MlxSinkMsg> {
     None
 }
 
+/// Map the current partial transcript into timed words using actual delta arrival
+/// checkpoints (char count -> fed audio sample), avoiding proportional rescaling over
+/// the whole growing utterance.
+fn stream_words_from_text(
+    text: &str,
+    checkpoints: &[(usize, u64)],
+    speech_onset: Option<u64>,
+    last_speech_sample: u64,
+    fed_samples: u64,
+) -> Vec<Word> {
+    // Streaming transducer tokens arrive with a ~0.6 s lookahead/lag relative to the audio
+    // that produced them; compensate so command spans/trimming align with speech.
+    const STREAM_LAG_SAMPLES: u64 = 9_600;
+    let onset = speech_onset.unwrap_or(0);
+    let chars: Vec<char> = text.chars().collect();
+    let map_char = |pos: usize| -> u64 {
+        let mut prev_chars = 0usize;
+        let mut prev_sample = onset;
+        let mut mapped = fed_samples
+            .max(prev_sample)
+            .max(last_speech_sample.min(fed_samples));
+        for &(cp_chars, cp_sample) in checkpoints {
+            if cp_chars >= pos {
+                mapped = if cp_chars == prev_chars {
+                    cp_sample
+                } else {
+                    let frac =
+                        (pos.saturating_sub(prev_chars)) as f64 / (cp_chars - prev_chars) as f64;
+                    (prev_sample as f64 + cp_sample.saturating_sub(prev_sample) as f64 * frac)
+                        as u64
+                };
+                break;
+            }
+            prev_chars = cp_chars;
+            prev_sample = cp_sample;
+        }
+        mapped.saturating_sub(STREAM_LAG_SAMPLES).max(onset)
+    };
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let start_char = i;
+        while i < chars.len() && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        if start_char == i {
+            break;
+        }
+        let token: String = chars[start_char..i].iter().collect();
+        let start = map_char(start_char);
+        let mut end = map_char(i);
+        if end <= start {
+            end = start + 160;
+        }
+        out.push(Word {
+            text: token,
+            start_s: start as f32 / 16_000.0,
+            end_s: end as f32 / 16_000.0,
+        });
+    }
+    out
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 pub struct MlxAsrStream {
     sink: futures_util::stream::SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>,
     rx: mpsc::Receiver<MlxSinkMsg>,
     fed_samples: u64,
     partial_text: String,
+    delta_checkpoints: Vec<(usize, u64)>,
+    last_auth_emit: std::time::Instant,
     speech_onset: Option<u64>,
     last_speech_sample: u64,
     prev_complete_fed: u64,
@@ -408,10 +538,16 @@ impl MlxAsrStream {
         match msg {
             MlxSinkMsg::Delta(d) => {
                 self.partial_text.push_str(&d);
+                let chars = self.partial_text.chars().count();
+                self.delta_checkpoints.push((chars, self.fed_samples));
                 if !self.partial_text.trim().is_empty() {
-                    let start = self.speech_onset.unwrap_or(self.prev_complete_fed);
-                    let end = self.last_speech_sample.max(start + 320);
-                    let words = words_from_text_span(&self.partial_text, start, end, 16_000);
+                    let words = stream_words_from_text(
+                        &self.partial_text,
+                        &self.delta_checkpoints,
+                        self.speech_onset,
+                        self.last_speech_sample,
+                        self.fed_samples,
+                    );
                     out.push(AsrEvent::Partial {
                         open: words,
                         tail: Vec::new(),
@@ -420,13 +556,17 @@ impl MlxAsrStream {
                 }
             }
             MlxSinkMsg::PartialComplete(text) => {
-                // Authoritative snapshot of the partial buffer; replaces (not appends to)
-                // the live preview and does not consume the utterance.
-                self.partial_text.clear();
-                if !text.trim().is_empty() {
-                    let start = self.speech_onset.unwrap_or(self.prev_complete_fed);
-                    let end = self.last_speech_sample.max(start + 320);
-                    let words = words_from_text_span(&text, start, end, 16_000);
+                // Legacy `/v1/audio/transcriptions/realtime` authoritative snapshot.
+                self.partial_text = text;
+                self.delta_checkpoints.clear();
+                if !self.partial_text.trim().is_empty() {
+                    let words = stream_words_from_text(
+                        &self.partial_text,
+                        &self.delta_checkpoints,
+                        self.speech_onset,
+                        self.last_speech_sample,
+                        self.fed_samples,
+                    );
                     out.push(AsrEvent::Partial {
                         open: words,
                         tail: Vec::new(),
@@ -435,16 +575,22 @@ impl MlxAsrStream {
                 }
             }
             MlxSinkMsg::Complete(text) => {
-                let start = self.speech_onset.unwrap_or(self.prev_complete_fed);
-                let end = self.last_speech_sample.max(start + 320);
                 if !text.trim().is_empty() {
-                    let words = words_from_text_span(&text, start, end, 16_000);
+                    let words = stream_words_from_text(
+                        &text,
+                        &self.delta_checkpoints,
+                        self.speech_onset,
+                        self.last_speech_sample,
+                        self.fed_samples,
+                    );
                     out.push(AsrEvent::Commit { words });
                 }
                 self.partial_text.clear();
+                self.delta_checkpoints.clear();
                 self.speech_onset = None;
                 self.last_speech_sample = 0;
                 self.prev_complete_fed = self.fed_samples;
+                self.last_auth_emit = std::time::Instant::now();
             }
             MlxSinkMsg::Error(e) => {
                 self.warnings.push(format!("mlx realtime: {e}"));
@@ -452,6 +598,28 @@ impl MlxAsrStream {
             MlxSinkMsg::Status(_) | MlxSinkMsg::Closed => {}
         }
         out
+    }
+
+    fn maybe_emit_authoritative(&mut self) -> Vec<AsrEvent> {
+        let now = std::time::Instant::now();
+        if self.partial_text.trim().is_empty()
+            || now.duration_since(self.last_auth_emit) < Duration::from_millis(260)
+        {
+            return Vec::new();
+        }
+        self.last_auth_emit = now;
+        let words = stream_words_from_text(
+            &self.partial_text,
+            &self.delta_checkpoints,
+            self.speech_onset,
+            self.last_speech_sample,
+            self.fed_samples,
+        );
+        vec![AsrEvent::Partial {
+            open: words,
+            tail: Vec::new(),
+            preview_only: false,
+        }]
     }
 
     fn update_energy(&mut self, pcm: &[f32]) {
@@ -506,8 +674,7 @@ impl AsrStream for MlxAsrStream {
             return Err(AsrError::new("mlx realtime stream closed"));
         }
         self.update_energy(pcm);
-        // The mlx-audio realtime endpoint runs WebRTC VAD on fixed 30ms frames per message,
-        // so send PCM in multiples of 480 samples (960 samples = 60ms chunks) instead of 20ms frames.
+        // `/v1/realtime` (persistent TinyASR StreamingSession) accepts base64 PCM16 chunks.
         self.send_buf.extend_from_slice(pcm);
         while self.send_buf.len() >= 960 {
             let chunk: Vec<f32> = self.send_buf.drain(..960).collect();
@@ -516,41 +683,49 @@ impl AsrStream for MlxAsrStream {
             for s in pcm16 {
                 bytes.extend_from_slice(&s.to_le_bytes());
             }
+            let msg = json!({
+                "type": "input_audio_buffer.append",
+                "audio": encode_base64(&bytes),
+            });
             self.sink
-                .send(Message::Binary(bytes.into()))
+                .send(Message::Text(msg.to_string().into()))
                 .await
                 .map_err(|e| AsrError::new(format!("mlx realtime send audio failed: {e}")))?;
         }
         self.fed_samples += pcm.len() as u64;
-        Ok(self.drain_rx())
+        let mut out = self.drain_rx();
+        out.extend(self.maybe_emit_authoritative());
+        Ok(out)
     }
 
     async fn poll_events(&mut self) -> Result<Vec<AsrEvent>, AsrError> {
-        Ok(self.drain_rx())
+        let mut out = self.drain_rx();
+        out.extend(self.maybe_emit_authoritative());
+        Ok(out)
     }
 
     async fn finish(&mut self) -> Result<Vec<AsrEvent>, AsrError> {
         let mut out = Vec::new();
         if !self.closed {
             if !self.send_buf.is_empty() {
-                let rem = self.send_buf.len() % 480;
-                let pad = if rem == 0 { 0 } else { 480 - rem };
-                self.send_buf.extend(std::iter::repeat_n(0.0f32, pad));
                 let chunk: Vec<f32> = std::mem::take(&mut self.send_buf);
-                if !chunk.is_empty() {
-                    let pcm16 = voiceinput_protocol::audio::f32_to_s16le(&chunk);
-                    let mut bytes = Vec::with_capacity(pcm16.len() * 2);
-                    for s in pcm16 {
-                        bytes.extend_from_slice(&s.to_le_bytes());
-                    }
-                    let _ = self.sink.send(Message::Binary(bytes.into())).await;
+                let pcm16 = voiceinput_protocol::audio::f32_to_s16le(&chunk);
+                let mut bytes = Vec::with_capacity(pcm16.len() * 2);
+                for s in pcm16 {
+                    bytes.extend_from_slice(&s.to_le_bytes());
                 }
+                let msg = json!({
+                    "type": "input_audio_buffer.append",
+                    "audio": encode_base64(&bytes),
+                });
+                let _ = self.sink.send(Message::Text(msg.to_string().into())).await;
             }
+            let commit = json!({"type": "input_audio_buffer.commit"});
             let _ = self
                 .sink
-                .send(Message::Text(json!({"action":"stop"}).to_string().into()))
+                .send(Message::Text(commit.to_string().into()))
                 .await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
             loop {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
@@ -558,7 +733,13 @@ impl AsrStream for MlxAsrStream {
                 }
                 match tokio::time::timeout(remaining, self.rx.recv()).await {
                     Ok(Some(MlxSinkMsg::Closed)) | Ok(None) => break,
-                    Ok(Some(msg)) => out.extend(self.process_message(msg)),
+                    Ok(Some(msg)) => {
+                        let is_completed = matches!(msg, MlxSinkMsg::Complete(_));
+                        out.extend(self.process_message(msg));
+                        if is_completed {
+                            break;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
