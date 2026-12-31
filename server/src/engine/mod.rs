@@ -3762,9 +3762,11 @@ impl Engine {
                     {
                         live.last_preview_clock_ms = now_c;
                         let mut pwords: Vec<TimedWord> = Vec::new();
-                        if let Some((act_canon, _, _, rec_start, _, _, _)) = &active_info
+                        let mut commands_mode = false;
+                        if let Some((act_canon, started_by, _, rec_start, _, _, _)) = &active_info
                             && act_canon == canonical
                         {
+                            commands_mode = *started_by == StartedBy::Commands;
                             pwords.extend(
                                 live.live_words
                                     .iter()
@@ -3792,11 +3794,12 @@ impl Engine {
                                 .map(|w| w.text.as_str())
                                 .collect::<Vec<_>>()
                                 .join(" ");
+                            let span = commands_mode.then_some((0, 1));
                             let (clean, _) = crate::engine::finalize::clean_final_words(
                                 &raw,
                                 &asr_words,
-                                &Some((0, 1)),
-                                &Some((0, 1)),
+                                &span,
+                                &span,
                                 &self.cfg.dictation.commands,
                                 &self.cfg.dictation.stop_commands,
                                 self.cfg.dictation.command_fuzzy_max_distance,

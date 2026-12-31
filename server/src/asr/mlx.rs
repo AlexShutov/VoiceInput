@@ -324,6 +324,9 @@ impl AsrEngine for MlxAsrEngine {
 enum MlxSinkMsg {
     Status(String),
     Delta(String),
+    /// End of a streaming `is_partial=true` request: authoritative snapshot of the
+    /// current buffer (NOT a final commit of the utterance).
+    PartialComplete(String),
     Complete(String),
     Error(String),
     Closed,
@@ -356,6 +359,13 @@ fn normalize_realtime_message(v: &Value) -> Option<MlxSinkMsg> {
             }
             "complete" => {
                 let text = v.get("text").and_then(|d| d.as_str()).unwrap_or("");
+                let is_partial = v
+                    .get("is_partial")
+                    .and_then(|p| p.as_bool())
+                    .unwrap_or(false);
+                if is_partial {
+                    return Some(MlxSinkMsg::PartialComplete(text.to_string()));
+                }
                 return Some(MlxSinkMsg::Complete(text.to_string()));
             }
             _ => return None,
@@ -370,7 +380,7 @@ fn normalize_realtime_message(v: &Value) -> Option<MlxSinkMsg> {
             .and_then(|p| p.as_bool())
             .unwrap_or(false);
         if partial {
-            return Some(MlxSinkMsg::Delta(text.to_string()));
+            return Some(MlxSinkMsg::PartialComplete(text.to_string()));
         }
         return Some(MlxSinkMsg::Complete(text.to_string()));
     }
@@ -406,6 +416,21 @@ impl MlxAsrStream {
                         open: words,
                         tail: Vec::new(),
                         preview_only: true,
+                    });
+                }
+            }
+            MlxSinkMsg::PartialComplete(text) => {
+                // Authoritative snapshot of the partial buffer; replaces (not appends to)
+                // the live preview and does not consume the utterance.
+                self.partial_text.clear();
+                if !text.trim().is_empty() {
+                    let start = self.speech_onset.unwrap_or(self.prev_complete_fed);
+                    let end = self.last_speech_sample.max(start + 320);
+                    let words = words_from_text_span(&text, start, end, 16_000);
+                    out.push(AsrEvent::Partial {
+                        open: words,
+                        tail: Vec::new(),
+                        preview_only: false,
                     });
                 }
             }
