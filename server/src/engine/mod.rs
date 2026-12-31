@@ -3761,14 +3761,49 @@ impl Engine {
                         && now_c.saturating_sub(live.last_preview_clock_ms) >= 200
                     {
                         live.last_preview_clock_ms = now_c;
-                        let text = live
-                            .partial_words
-                            .iter()
-                            .map(|w| w.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        if !text.trim().is_empty() {
-                            preview_text = Some(text);
+                        let mut pwords: Vec<TimedWord> = Vec::new();
+                        if let Some((act_canon, _, _, rec_start, _, _, _)) = &active_info
+                            && act_canon == canonical
+                        {
+                            pwords.extend(
+                                live.live_words
+                                    .iter()
+                                    .filter(|w| w.start_sample >= *rec_start)
+                                    .cloned(),
+                            );
+                            pwords.extend(
+                                live.partial_words
+                                    .iter()
+                                    .filter(|w| w.start_sample >= *rec_start)
+                                    .cloned(),
+                            );
+                        }
+                        if !pwords.is_empty() {
+                            let asr_words: Vec<crate::asr::Word> = pwords
+                                .iter()
+                                .map(|w| crate::asr::Word {
+                                    text: w.text.clone(),
+                                    start_s: w.start_sample as f32 / 16_000.0,
+                                    end_s: w.end_sample as f32 / 16_000.0,
+                                })
+                                .collect();
+                            let raw = asr_words
+                                .iter()
+                                .map(|w| w.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let (clean, _) = crate::engine::finalize::clean_final_words(
+                                &raw,
+                                &asr_words,
+                                &Some((0, 1)),
+                                &Some((0, 1)),
+                                &self.cfg.dictation.commands,
+                                &self.cfg.dictation.stop_commands,
+                                self.cfg.dictation.command_fuzzy_max_distance,
+                            );
+                            if !clean.trim().is_empty() {
+                                preview_text = Some(clean);
+                            }
                         }
                     }
                 }

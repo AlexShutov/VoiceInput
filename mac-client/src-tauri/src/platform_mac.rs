@@ -895,6 +895,31 @@ pub fn post_unicode_string(text: &str) {
     }
 }
 
+pub fn post_backspaces(count: u32) {
+    if count == 0 {
+        return;
+    }
+    unsafe {
+        let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+        for _ in 0..count {
+            let down = CGEventCreateKeyboardEvent(source, 51, true);
+            let up = CGEventCreateKeyboardEvent(source, 51, false);
+            if !down.is_null() {
+                CGEventPost(K_CG_HID_EVENT_TAP, down);
+                CFRelease(down);
+            }
+            if !up.is_null() {
+                CGEventPost(K_CG_HID_EVENT_TAP, up);
+                CFRelease(up);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !source.is_null() {
+            CFRelease(source);
+        }
+    }
+}
+
 // --- CGEventTap helpers ---
 
 pub fn create_listen_event_tap(

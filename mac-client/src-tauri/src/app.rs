@@ -13,9 +13,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use voiceinput_protocol::msg::{
     Activation, AudioBeginPayload, AudioEndPayload, AudioEndReason, ButtonAction, ButtonPayload,
     CancelPayload, CaptureStartPayload, CaptureStopPayload, ErrorPayload, HelloOkPayload,
-    LanguagePayload, PromptStatus, RecordingFinalizedPayload, RecordingStartedPayload,
-    ServerToClient, SourceInfo, SourceKind, StartedReason, StatePayload, StopReason, TargetPayload,
-    TextAckPayload, TextPayload,
+    LanguagePayload, PreviewPayload, PromptStatus, RecordingFinalizedPayload,
+    RecordingStartedPayload, ServerToClient, SourceInfo, SourceKind, StartedReason, StatePayload,
+    StopReason, TargetPayload, TextAckPayload, TextPayload,
 };
 use voiceinput_protocol::PROTOCOL_VERSION;
 
@@ -54,6 +54,12 @@ struct PendingStop {
     stream_id: String,
     reason: AudioEndReason,
     deadline: Instant,
+}
+
+#[derive(Debug, Default)]
+struct LivePreviewState {
+    prompt_id: Option<String>,
+    inserted: String,
 }
 
 #[derive(Debug, Default)]
@@ -132,6 +138,7 @@ pub struct AppState {
     uploader: Mutex<ArchiveUploader>,
     pub activity: Arc<MacActivityMonitor>,
     inject_lock: tokio::sync::Mutex<()>,
+    live_preview: Mutex<LivePreviewState>,
     tray: Mutex<Option<TrayHandles>>,
     hud_generation: Arc<AtomicU64>,
 }
@@ -194,6 +201,7 @@ impl AppState {
             hotkey: Mutex::new(hotkey_service),
             hotkey_event_tx,
             injector: Arc::new(ClipboardInjector::mac()),
+            live_preview: Mutex::new(LivePreviewState::default()),
             dedup: Mutex::new(PromptDedup::default()),
             uploader: Mutex::new(uploader),
             activity,
@@ -905,16 +913,7 @@ pub async fn handle_server_message(state: Arc<AppState>, msg: ServerToClient) {
             handle_recording_finalized(&state, payload).await
         }
         ServerToClient::Text(payload) => handle_text(&state, payload).await,
-        ServerToClient::Preview(payload) => {
-            logger::debug(
-                "ws.preview",
-                format!(
-                    "prompt_id={} len={}",
-                    payload.prompt_id,
-                    payload.text.chars().count()
-                ),
-            );
-        }
+        ServerToClient::Preview(payload) => handle_preview(&state, payload).await,
         ServerToClient::CaptureStart(payload) => handle_capture_start(&state, payload),
         ServerToClient::CaptureStop(payload) => handle_capture_stop(&state, payload),
         ServerToClient::Language(payload) => handle_language(&state, payload),
@@ -1196,6 +1195,7 @@ async fn handle_recording_finalized(state: &Arc<AppState>, payload: RecordingFin
     );
 
     if payload.status != PromptStatus::Ready {
+        clear_live_preview(state, &payload.prompt_id).await;
         return;
     }
     let Some(meta) = meta else {
@@ -1270,6 +1270,91 @@ async fn archive_upload_task(state: Arc<AppState>, prompt_id: String, start: u64
     }
 }
 
+async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
+    let target = payload.text.trim().to_string();
+    if target.is_empty() {
+        return;
+    }
+    let _guard = state.inject_lock.lock().await;
+    let (delete_chars, insert_text, append_mode) = {
+        let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+        if g.prompt_id.as_deref() != Some(payload.prompt_id.as_str()) {
+            let old = std::mem::take(&mut g.inserted);
+            g.prompt_id = Some(payload.prompt_id.clone());
+            if old.is_empty() {
+                (0, target.clone(), false)
+            } else {
+                (old.chars().count(), target.clone(), false)
+            }
+        } else if g.inserted == target {
+            return;
+        } else if g.inserted.is_empty() {
+            (0, target.clone(), true)
+        } else if let Some(suffix) = target.strip_prefix(g.inserted.as_str()) {
+            if suffix.is_empty() {
+                return;
+            }
+            (0, suffix.to_string(), true)
+        } else {
+            (g.inserted.chars().count(), target.clone(), false)
+        }
+    };
+    let injector = Arc::clone(&state.injector);
+    let insert_clone = insert_text.clone();
+    let report = match tokio::task::spawn_blocking(move || {
+        injector.replace_live(delete_chars, &insert_clone)
+    })
+    .await
+    {
+        Ok(report) => report,
+        Err(err) => InjectReport {
+            ok: false,
+            method_used: "live_preview".to_string(),
+            error: Some(format!("injection_task_failed: {err}")),
+        },
+    };
+    if report.ok {
+        let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+        if g.prompt_id.as_deref() == Some(payload.prompt_id.as_str()) {
+            if append_mode {
+                g.inserted.push_str(&insert_text);
+            } else {
+                g.inserted = target.clone();
+            }
+        }
+    }
+    logger::debug(
+        "ws.preview",
+        format!(
+            "prompt_id={} len={} ok={} insert={} delete={}",
+            payload.prompt_id,
+            target.chars().count(),
+            report.ok,
+            insert_text.chars().count(),
+            delete_chars
+        ),
+    );
+}
+
+async fn clear_live_preview(state: &Arc<AppState>, prompt_id: &str) {
+    let _guard = state.inject_lock.lock().await;
+    let delete_chars = {
+        let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+        if g.prompt_id.as_deref() == Some(prompt_id) {
+            let n = g.inserted.chars().count();
+            g.inserted.clear();
+            g.prompt_id = None;
+            n
+        } else {
+            0
+        }
+    };
+    if delete_chars > 0 {
+        let injector = Arc::clone(&state.injector);
+        let _ = tokio::task::spawn_blocking(move || injector.replace_live(delete_chars, "")).await;
+    }
+}
+
 async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
     let cfg = state.config_snapshot();
     let duplicate = state
@@ -1340,7 +1425,25 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
     let injector = Arc::clone(&state.injector);
     let text = payload.text.clone();
     let _guard = state.inject_lock.lock().await;
-    let report = match tokio::task::spawn_blocking(move || injector.inject(&text, &opts)).await {
+    let preview_delete = {
+        let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+        if g.prompt_id.as_deref() == Some(payload.prompt_id.as_str()) {
+            let n = g.inserted.chars().count();
+            g.inserted.clear();
+            g.prompt_id = None;
+            n
+        } else {
+            0
+        }
+    };
+    let report = match tokio::task::spawn_blocking(move || {
+        if preview_delete > 0 {
+            let _ = injector.replace_live(preview_delete, "");
+        }
+        injector.inject(&text, &opts)
+    })
+    .await
+    {
         Ok(report) => report,
         Err(err) => InjectReport {
             ok: false,
