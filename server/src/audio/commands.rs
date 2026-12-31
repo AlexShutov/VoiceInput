@@ -187,7 +187,9 @@ impl CommandsMatcher {
                     for k in 0..l {
                         let phrase_tok = &phrase[k];
                         let (word, text_tok) = &norm[i + k];
-                        if token_matches(phrase_tok, text_tok, k == 0, self.fuzzy_max) {
+                        // Allow one-edit fuzzy mistakes even in the first command word
+                        // (real live ASR may hear "кондец промпта" instead of "конец промпта").
+                        if token_matches(phrase_tok, text_tok, false, self.fuzzy_max) {
                             continue;
                         }
                         let plen = phrase_tok.chars().count();
@@ -373,6 +375,18 @@ mod tests {
         let hit2 = m.detect(PhraseKind::Stop, &words2, true).unwrap();
         assert_eq!(hit2.kind, PhraseKind::Stop);
         assert!(hit2.start_sample > 1000 * 16 && hit2.start_sample < 1600 * 16);
+    }
+
+    #[test]
+    fn fuzzy_misrecognized_first_command_word() {
+        let mut m = matcher();
+        let words = vec![w("Кондец", 100, 400), w("промпта", 450, 900)];
+        let hit = m.detect(PhraseKind::Stop, &words, true).unwrap();
+        assert_eq!(hit.kind, PhraseKind::Stop);
+        // start phrase with the same kind of ASR typo also works
+        let words2 = vec![w("Начяло", 100, 400), w("промпта", 450, 900)];
+        let hit2 = m.detect(PhraseKind::Start, &words2, true).unwrap();
+        assert_eq!(hit2.kind, PhraseKind::Start);
     }
 
     #[test]

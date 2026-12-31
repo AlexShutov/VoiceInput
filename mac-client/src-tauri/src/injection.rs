@@ -98,11 +98,15 @@ pub trait InjectionEnv: Send + Sync {
     fn secure_input_enabled(&self) -> bool;
     fn post_cmd_v(&self);
     fn post_unicode(&self, text: &str, char_delay_ms: u32);
+    fn post_backspaces(&self, _count: u32) {}
     fn sleep_ms(&self, ms: u32);
 }
 
 pub trait TextInjector: Send + Sync {
     fn inject(&self, text: &str, opts: &InjectOptions) -> InjectReport;
+    /// Live preview update: replace `delete_chars` previously typed preview characters
+    /// with `insert_text` directly in the focused field (no clipboard changes).
+    fn replace_live(&self, delete_chars: usize, insert_text: &str) -> InjectReport;
     fn has_accessibility(&self) -> bool;
 }
 
@@ -157,6 +161,38 @@ impl TextInjector for ClipboardInjector {
                 InjectReport::ok("unicode_typing")
             }
         }
+    }
+
+    fn replace_live(&self, delete_chars: usize, insert_text: &str) -> InjectReport {
+        if !self.env.accessibility_trusted() {
+            return InjectReport {
+                ok: false,
+                method_used: "live_preview".to_string(),
+                error: Some("accessibility_not_trusted".to_string()),
+            };
+        }
+        if self.env.frontmost_is_self() {
+            return InjectReport {
+                ok: false,
+                method_used: "live_preview".to_string(),
+                error: Some("focus_lost".to_string()),
+            };
+        }
+        if self.env.secure_input_enabled() {
+            return InjectReport {
+                ok: false,
+                method_used: "live_preview".to_string(),
+                error: Some("secure_input_enabled".to_string()),
+            };
+        }
+        if delete_chars > 0 {
+            self.env.post_backspaces(delete_chars as u32);
+            self.env.sleep_ms(10);
+        }
+        if !insert_text.is_empty() {
+            self.env.post_unicode(insert_text, 0);
+        }
+        InjectReport::ok("live_preview")
     }
 
     fn has_accessibility(&self) -> bool {
@@ -243,6 +279,10 @@ impl InjectionEnv for MacInjectionEnv {
             let s = ch.encode_utf8(&mut buf);
             platform_mac::post_unicode_string(s);
         }
+    }
+
+    fn post_backspaces(&self, count: u32) {
+        platform_mac::post_backspaces(count);
     }
 
     fn sleep_ms(&self, ms: u32) {
