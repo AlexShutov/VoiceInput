@@ -64,7 +64,7 @@ server/
 │   │   ├── state_machine.rs      # Idle/Listening/Recording/Processing, переходы, таймеры
 │   │   └── pre_roll.rs           # pre-roll кольцо, обрезка, сборка PCM промпта
 │   ├── routing.rs                # TargetManager: pin/auto, активность, гистерезис, выбор источника
-│   ├── delivery.rs               # отправка text, ack, delivery_status, буфер для офлайн-цели
+│   ├── delivery.rs               # отправка text, ack, delivery_status; без переотправки после реконнекта (D20)
 │   ├── archive/
 │   │   ├── mod.rs                # ArchiveManager: сохранение FLAC/WAV, атомарность, upload
 │   │   ├── flac.rs, wav.rs       # кодирование/парсинг заголовков

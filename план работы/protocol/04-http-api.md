@@ -150,7 +150,7 @@ Query-параметры:
 ```
 Семантика курсора: Hermes сохраняет `next_since_seq` (максимальный `seq` в items или прежний курсор при пустой странице) и в следующий раз запрашивает `since_seq=<cursor>`. Промпт попадает в выдачу `status=ready` один раз и далее не меняет `seq`. После `ready` промпт ещё может измениться (`delivery_status`, замена архива на `client_upload`): каждое изменение получает новый монотонный `updated_seq`, Hermes получает такие изменения отдельным курсором `since_updated_seq=<cursor2>` (любой статус, сортировка `updated_seq ASC`, `page.next_since_updated_seq`). Промпты в статусах `recording`/`processing` не отдаются при `status=ready`; если Hermes запросил `status=all` — они видны с текущим статусом.
 
-`delivery_status`: `pending` — текст отправлен, ждём ack; `delivered` — ack `ok=true`; `failed` — ack `ok=false` или цель офлайн/очередь недоступна (`delivery_error` = код из ack или `target_offline`); `unknown` — нет ack 5 с; `no_target` — цели не было; `not_required` — цель не клиент (будущий ambient). `truncated=true` — промпт финализирован с усечением (`error_code` = `source_lost` или `recording_too_long`).
+`delivery_status`: `pending` — текст отправлен, ждём ack; `delivered` — ack `ok=true`; `failed` — ack `ok=false` или цель офлайн/очередь недоступна (`delivery_error` = код из ack или `target_offline`); `unknown` — нет ack 5 с (не переотправляется); `no_target` — цели не было; `not_required` — цель не клиент (будущий ambient). Повторная доставка текста после реконнекта клиента не выполняется (D20). `truncated=true` — промпт финализирован с усечением (`error_code` = `source_lost` или `recording_too_long`).
 
 ## 6. GET /api/v1/prompts/{prompt_id}
 

@@ -262,7 +262,7 @@ hello_timeout_ms = 2000
 ping_interval_ms = 15000
 client_idle_timeout_ms = 10000
 puck_idle_timeout_ms = 60000
-text_resend_window_ms = 600000  # повторная доставка text после реконнекта клиента (pending/unknown младше этого окна)
+# text_resend_window_ms — удалено решением D20: повторная доставка text после реконнекта не делается
 
 [future]
 ambient_enabled = false      # задел под Pi 5 хаб; в MVP false
