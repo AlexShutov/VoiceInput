@@ -50,3 +50,5 @@ voice-input-server version
   `cargo test --release --test real_mlx real_mlx_bench -- --ignored --nocapture`
 
 - Live-preview patch: `python3 server/scripts/patch_mlx_partials.py` patches `$DATA/mlx-venv/.../mlx_audio/server.py` so `/v1/audio/transcriptions/realtime` emits periodic partial updates (~0.8 s, buffer ≥0.5 s growth) instead of a single 1.5 s partial; restart MLX/supervisor after applying. Backup is kept next to server.py; re-apply after venv recreation.
+
+- Live ASR now uses `/v1/realtime?model=...&language=ru` (persistent TinyASR StreamingSession, manual commit): apply `python3 server/scripts/patch_mlx_realtime_language.py` to venv `server.py` once (and again after venv recreation), restart MLX. The earlier `patch_mlx_partials.py` for `/v1/audio/transcriptions/realtime` is obsolete for live but harmless.
