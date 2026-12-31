@@ -2,15 +2,15 @@
 
 Краткая шпаргалка состояния; хронология и уроки — в `ПАМЯТЬ_СЕССИИ.md` (читать выборочно), указатель знаний — `AGENTS.md`.
 
-## Статус на 2026-12-31
+## Статус на 2026-12-31 (после автономной реализации MVP)
 
-- Код ещё не писался: проект на стадии плана.
-- Текущий план: `план работы/PLAN.md` + планы компонентов в `план работы/{protocol,server,mac-client,windows-client,device_s3}/` (единственная редакция; старые копии в корне и папках компонентов удалены 2026-12-31).
-- Промпты уточнения плана через GLM: `уточнение плана/` (`README.md`, `00-мастер-промпт*.md`, шаги 01–06).
-- Методология работы с ИИ перенесена из `mac-studio-stand`: `AGENTS.md`, `CLAUDE.md`, `README.md`, `знания/*.md`, `.kilo/skills/voiceinput-*`, `.kilo/command/дай-промпт-на-анализ-плана.md`, `ПАМЯТЬ_СЕССИИ.md`.
-- В подпроектах-компонентах (`protocol/`, `server/`, `mac-client/`, `windows-client/`, `device_s3/`) добавлены локальные `AGENTS.md` и `CLAUDE.md` с локальными правилами и указателями на знания/планы компонента.
-- Монорепозиторий инициализирован, remote: `https://github.com/AlexShutov/VoiceInput.git` (public).
-- `device_s3/` (переименована из старой папки шайбы): эталонные примеры склонированы локально в `device_s3_samples/` (в `.gitignore`), разбор — `device_s3/АНАЛИЗ_ПРИМЕРОВ.md`, источники — `device_s3/ПРИМЕРЫ_ИСТОЧНИКИ.md`, правила «золотая фича» — `device_s3/ЗОЛОТАЯ_ФИЧА.md`.
+- **Реализовано и проверено**: общий крейт `protocol/rust/voiceinput-protocol`; сервер `voice-input-server` (Rust/axum/tokio, WS 8720, MLX/TinyASR адаптер и супервизор, команды/фразы, роутинг, доставка, FLAC-архив, SQLite WAL/FTS5, HTTP API/Hermes, IOKit power assertion, LaunchAgent); macOS-клиент `VoiceInput.app` (Tauri 2: Dock/menu bar, хоткей правый Option `both`, тёплый микрофон на AC `ac_only`, архивный ринг 330 с, вставка clipboard+Cmd+V с восстановлением, подпись постоянным сертификатом).
+- **Установлено/запущено на MacBook**: LaunchAgent `~/Library/LaunchAgents/com.alex.voiceinput.server.plist` (label `com.alex.voiceinput.server`, бинарник `~/Library/Application Support/VoiceInputServer/bin/voice-input-server`), сервер слушает `0.0.0.0:8720`, супервизор сам держит `mlx-audio.server` на `127.0.0.1:8731` и прогревает TinyASR (`asr.ready=true`, PID/RSS в `/api/v1/status`); `VoiceInput.app` установлен в `/Applications/VoiceInput.app`; реальный конфиг клиента подготовлен в `~/Library/Application Support/com.alex.voiceinput.mac/config.json` (0600, токен подставлен из конфига сервера).
+- **Данные/секреты**: `~/Library/Application Support/VoiceInputServer/` (`config.toml` 0600 с токенами ролей, `models/manifest.json`, `hf/en-ru-uk.tzf.gz`, `mlx-cache/`, `voiceinput.sqlite3`, `audio/`, `logs/`, `run/`). Токены в логи не попадают; значения не печатать/не коммитить.
+- **Модель/замеры**: HF `TelegramMessenger/TinyASR` revision `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`, пак `en-ru-uk.tzf.gz` 33 400 935 Б, SHA-256 `5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53`; `mlx-audio 0.6.13` git commit `264110a753ae37f31c6813e23ee1ed5ea90e5326` (PyPI 0.6.13 без TinyASR — venv обновлён из upstream main). M1 Pro: final 121 мс / RTFx 19.88× на 2.413 с, streaming 297 мс / RTFx 8.12×, `ru_short` 64 мс / 12.99×; подробности — `server/BENCH.md`.
+- **Тесты**: protocol 21 passed (15 unit + 6 proptest); server 67 passed (51 unit + 2 http_limits + 10 mock_flows + 3 real_mlx + 1 supervisor; 1 ignored bench); mac-client 90 passed; `cargo fmt --check` и `cargo clippy --all-targets -- -D warnings` зелёные везде; `npm run build` и `scripts/build_app.sh` успешны. Живой e2e (реальный MLX + сервер + реальный mac-клиент + эмулятор шайбы) прошёл: текст «Открой файл настроек.», архив FLAC stereo + `asr_mono.wav`, клиент получил `text` и отправил `text.ack`.
+- **Отчёты**: `server/ОТЧЁТ_СУБАГЕНТА.md` + дополнение оркестратора, `mac-client/ОТЧЁТ_СУБАГЕНТА.md` + дополнение, `server/docs/RUNBOOK.md`, `server/BENCH.md`. Ветка реализации `agent/2026-12-31-mvp-implementation` смержена в `main` и запушена.
+- План остаётся источником контрактов: `план работы/PLAN.md` и планы компонентов (`protocol/`, `server/`, `mac-client/`, `windows-client/`, `device_s3/`).
 
 ## Ключевые инварианты (не забыть)
 
@@ -24,13 +24,11 @@
 
 ## Следующие шаги
 
-Приоритеты разработки (решение пользователя 2026-12-31):
-1. **Сервис на MacBook** (Rust + локальный MLX-сервер `mlx-audio.server` с TinyASR) — сделать сам сервис и проверить сквозной ввод промпта: пользователь говорит (хоткей на Mac), голос уходит на сервер, сервер расшифровывает и по API отдаёт текст активному клиенту, который вставляет его в фокусное поле открытого редактора (Notepad/Word/Kilo Code и т.п.).
-2. Внешний Hermes/Telegram-бот на этом этапе **не нужен**: достаточно сервера с архивом/API и клиента; Hermes API остаётся заделом на будущее.
-3. **Программа-клиент для ввода и переключения таргета ввода — сначала только macOS** (подтверждён объём: хоткей правый Option `both`, авто-выбор таргета ввода по активности ввода, ручное переключение/закрепление таргета ввода в menu bar/Dock, вставка в фокусное поле без кражи фокуса). **Windows-клиент — TODO на будущее** (сейчас работает только Mac; позже: трей, WASAPI, правый Ctrl, UIPI).
-4. **Шайба (`device_s3`) — в самом конце**, когда приложение уже работает на MacBook и проверена связка «сервис+клиент». Перед разработкой шайбы — строгий порядок из `device_s3/AGENTS.md`: Espressif-IDE → пересобрать/загрузить все примеры (в т.ч. через MCP-сервер) → своё приложение на S3 → код с ручным ревью каждого изменения.
-
-- Начать M0/M1: Rust workspace/crate `voiceinput-protocol`, окружение Rust/Tauri, `mlx-audio.server` + TinyASR (`en-ru-uk`), затем сервер (этапы M1–M2), Mac-клиент (M3), шайба последней (M4). Внешний Hermes/Telegram-бот сейчас не нужен; Hermes API — задел на будущее.
-- TODO на будущее: Windows-клиент (после macOS; сейчас не входит в ближайший объём).
-- Аудит ревью GLM выполнен (решения D12–D19 и правки зафиксированы в памяти); при реализации сверяться с `план работы/` и правками из аудита.
-- Автономный режим без разрешений включён (2026-12-31): агент действует и соглашается на всё сам, без вопросов и диалогов, доводит задачу до конца; permission в `~/.config/kilo/kilo.jsonc` — allow на все инструменты (бэкапы сделаны). Установка окружения на MacBook (Rust/Tauri/Python/mlx-audio/TinyASR) разрешена агенту.
+1. **Ручные шаги пользователя (TCC/подпись/GUI)**:
+   - Запустить `/Applications/VoiceInput.app` (конфиг уже с токеном сервера). Выдать в System Settings → Privacy & Security разрешения **Microphone**, **Accessibility**, **Input Monitoring** (диалоги появятся при первом запуске/кнопках «Запросить»; после выдачи event tap поднимается автоматически или перезапустить приложение). При желании Always Trust для сертификата `VoiceInput Self-Signed` в Keychain Access (сейчас `CSSMERR_TP_NOT_TRUSTED`, подпись/запуск работают локально).
+   - Проверить вставку в TextEdit/Notes/Word/Kilo Code с восстановлением буфера; Secure Input на машине может быть занят другим процессом — при нём клиент корректно делает fallback в буфер с ack `ok=false, secure_input_enabled`.
+   - Проверить хоткей правый Option (hold ≥200 мс / двойной тап ≤350 мс / Esc), клик по Dock (возврат фокуса прежнему приложению, окно настроек не открывается) и загрузку 48 кГц FLAC в архив после промпта с источником `mac_mic`.
+2. **Шайба `device_s3`** — последней, строгий порядок из `device_s3/AGENTS.md`: Espressif-IDE → пересобрать/загрузить все примеры (в т.ч. MCP) → своё приложение на S3 → код с ручным ревью. Для интеграции используйте протокол/сервер; эмулятор шайбы в `server/tests/mock_flows.rs` и скрипт-пример в отчёте.
+3. **Windows-клиент** — TODO на будущее (трей, WASAPI, правый Ctrl, UIPI, архивная загрузка).
+4. **Заделы сервера**: mDNS-анонс (`mdns_enabled` пока не влияет), CPU TinyASR fallback за трейтом `AsrEngine` (сейчас `mlx_audio` и `mock`), отдельные поля конфига (`lan_policy`, лимит JSON и др.), retention-планировщик (работает раз в час в engine tick).
+5. Внешний Hermes/Telegram-бот сейчас не нужен; HTTP API/Hermes (read-only list/get/audio/search/export) уже готов.
