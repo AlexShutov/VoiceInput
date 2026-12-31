@@ -22,11 +22,11 @@
 
 | Сообщение | Когда | Payload |
 |---|---|---|
-| `hello` | после каждого WS-подключения (и после пробуждения/нового соединения) | `device_id`, `name`, `hardware:"waveshare_esp32s3_lcd185b"`, `fw_version`, `boot_id` (новый на пробуждение/загрузку, хранить в RAM), `awake_reason` (`cold_boot|button|touch|motion|charging|manual|wifi_reconnect`), `zone` (из NVS), `power_state` (`awake|pre_armed`), `language` (из NVS, `ru|en`), `power_source` (`usb|battery`), `preferences {voice_commands:bool}` (разрешено ли непрерывное прослушивание по политике питания), `battery {percent, charging, voltage_mv}`, `capabilities {stereo:true, mic_channels:2, screen:true, touch:true, imu_wake:true, ble:false/true}`, `activation_caps:["commands","button"]` |
+| `hello` | после каждого WS-подключения (и после пробуждения/нового соединения) | `device_id`, `name`, `hardware:"waveshare_esp32s3_lcd185b"`, `fw_version`, `boot_id` (новый на пробуждение/загрузку, хранить в RAM), `awake_reason` (`cold_boot|button|touch|motion|charging|manual|wifi_reconnect`), `zone` (из NVS), `power_state` (`awake|pre_armed`), `language` (в MVP всегда `ru`, D21; поле из NVS — задел), `power_source` (`usb|battery`), `preferences {voice_commands:bool}` (разрешено ли непрерывное прослушивание по политике питания), `battery {percent, charging, voltage_mv}`, `capabilities {stereo:true, mic_channels:2, screen:true, touch:true, imu_wake:true, ble:false/true}`, `activation_caps:["commands","button"]` |
 | `zone.set` | тап по сектору | `{zone, source:"touch_sector"}` |
 | `button` | нажатие кнопки (батарея: toggle `tap` — первое старт записи + экран, повторное стоп; на USB запись кнопкой не стартует) | `{action:"tap"|"down"|"up", press_id, hold_ms?}` — toggle: `tap` старт/стоп записи; hold: опция, `down` при нажатии, `up` при отпускании; долгое нажатие не отменяет запись; см. `protocol/03` §1.6a |
 | `mute.set` | тап mute | `{muted:bool}` |
-| `set_language` | тап по бейджу языка | `{language:"ru"|"en"}` |
+| `set_language` | опционально позже (в MVP язык всегда `ru`, бейдж не обязателен) | `{language:"ru"|"en"}` |
 | `preferences.set` | изменение настройки voice-listen/политики питания (в т.ч. при смене USB↔батарея) | `{voice_commands:bool}` |
 | `cancel` | долгое нажатие кнопки во время записи | `{prompt_id:null}` |
 | `battery` | раз в 60 с в активном состоянии / при изменении/зарядке | `{percent, charging, voltage_mv}` |

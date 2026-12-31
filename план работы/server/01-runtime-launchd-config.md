@@ -144,7 +144,7 @@ log_dir = ""
 engine = "mlx_audio"         # основной путь: "mlx_audio" | резерв/эталон: "tinyasr_cpu"
 mlx_base_url = "http://127.0.0.1:8731"   # локальный mlx-audio.server на MacBook (не Mac Studio)
 mlx_model = "TelegramMessenger/TinyASR"  # HF-репозиторий весов (кэшируется, закрепить ревизию/SHA)
-mlx_pack = "en-ru-uk"        # пак TinyASR; язык выбирается явно (default_language/allowed_languages)
+mlx_pack = "en-ru-uk"        # пак TinyASR; в MVP язык всегда ru (D21)
 mlx_pinned_revision = "pinned"   # ревизия HF-репозитория/пака в manifest.json
 mlx_final_beam = 4           # финальный полный проход (generate default beam=4)
 mlx_stream_greedy = true     # live streaming: greedy (без beam)
@@ -154,7 +154,7 @@ mlx_restart_backoff_ms = 1000    # старт backoff рестарта (эксп
 mlx_max_restarts_per_10min = 10  # защита от циклов рестартов
 mlx_warmup_on_start = true   # прогреть загрузку модели до asr.ready=true
 default_language = "ru"
-allowed_languages = ["ru", "en"]   # uk поддержан моделью, но в UI v1 не показываем
+allowed_languages = ["ru"]   # MVP: голос всегда ru (D21); en/uk — задел/ручной выбор позже (пакет en-ru-uk)
 max_pending_jobs = 16        # очередь финальных проходов
 # --- CPU-эталон/резерв (tinyasr_cpu; не активен при engine="mlx_audio") ---
 model = "en-ru-uk"           # имя папки/файла модели; en-ru-uk.tzf
