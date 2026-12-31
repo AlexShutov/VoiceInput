@@ -155,6 +155,32 @@ pub fn html_escape(s: &str) -> String {
     out
 }
 
+/// Local date/time parts for user-facing daily folders and transcript log:
+/// (YYYY-MM-DD, HHMMSS, "YYYY-MM-DD HH:MM:SS"). Uses the host local timezone.
+pub fn local_date_time_parts(ms: u64) -> (String, String, String) {
+    let secs = (ms / 1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: localtime_r writes into the valid tm struct and does not retain pointers.
+    let ok = unsafe { !libc::localtime_r(&secs, &mut tm).is_null() };
+    if !ok {
+        let utc = utc_date_string(ms);
+        let date = utc[..10].to_string();
+        let hms = utc[11..13].to_string() + &utc[14..16] + &utc[17..19];
+        let stamp = format!("{} {}", &utc[..10], &utc[11..19]);
+        return (date, hms, stamp);
+    }
+    let year = tm.tm_year + 1900;
+    let month = tm.tm_mon + 1;
+    let day = tm.tm_mday;
+    let hour = tm.tm_hour;
+    let minute = tm.tm_min;
+    let second = tm.tm_sec;
+    let date = format!("{year:04}-{month:02}-{day:02}");
+    let hms = format!("{hour:02}{minute:02}{second:02}");
+    let stamp = format!("{date} {hour:02}:{minute:02}:{second:02}");
+    (date, hms, stamp)
+}
+
 /// Format epoch ms as simple ISO-ish UTC date for manifest/logs (no chrono dep).
 pub fn utc_date_string(ms: u64) -> String {
     let secs = ms / 1000;
@@ -218,5 +244,19 @@ mod tests {
     fn date_epoch() {
         assert_eq!(utc_date_string(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_date_string(1_767_225_600_000), "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn local_date_time_parts_format() {
+        let (date, hms, stamp) = local_date_time_parts(1_767_225_600_000);
+        assert_eq!(date.len(), 10);
+        assert_eq!(hms.len(), 6);
+        assert_eq!(stamp.len(), 19);
+        assert_eq!(
+            stamp,
+            format!("{date} {}:{}:{}", &hms[..2], &hms[2..4], &hms[4..6])
+        );
+        assert!(date.chars().all(|c| c.is_ascii_digit() || c == '-'));
+        assert!(hms.chars().all(|c| c.is_ascii_digit()));
     }
 }

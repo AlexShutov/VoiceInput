@@ -119,6 +119,8 @@ puck_zone_default = "mac"
 prefer_puck_for_matching_zone = true
 
 [storage]
+# Корень пользовательских аудио и дневных текстов:
+# пусто = ~/Documents/voice/input (подпапки YYYY-MM-DD и transcriptions.txt создаются автоматически).
 prompts_dir = ""
 keep_asr_audio = true
 archive_audio_retention_days = 0

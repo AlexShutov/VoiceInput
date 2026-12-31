@@ -8,6 +8,7 @@
 
 ## Data / config / tokens
 - Default data dir: `~/Library/Application Support/VoiceInputServer` (`VOICEINPUT_DATA_DIR` overrides). Config: `$DATA/config.toml` (`--config` or `VOICEINPUT_CONFIG` overrides).
+- User-facing archive root: **`~/Documents/voice/input`** (`[storage].prompts_dir`; empty = this default). Per local day `YYYY-MM-DD/` it stores flat prompt files `<HHMMSS>_<prompt_id>.flac|.wav` (archive), `<HHMMSS>_<prompt_id>_asr.wav` (16 kHz mono for ASR) and an accumulated **`transcriptions.txt`** with one timestamped paragraph per prompt (`[YYYY-MM-DD HH:MM:SS] text`, blank line between entries; failed prompts get `[не распознано: error_code]`). Files can be opened/listened/deleted manually; deleting audio returns 404 from API while SQLite text/search stays intact. Legacy `$DATA/audio/prompts/<id>/...` is migrated once on startup and existing ready transcripts are appended to the day's text file. Upload staging stays in `$DATA/audio/tmp`.
 - On first `serve` (or CLI needing config) `config.toml` is created with randomly generated `client_token`, `puck_token`, `hermes_token` (base64url 32B) and mode `0600`; tokens are never logged. `voice-input-server tokens generate` prints fresh tokens as JSON without modifying config.
 - `voice-input-server models fetch` streams `models/en-ru-uk.tzf.gz` to `$DATA/models/hf/` (no big RAM buffers), verifies SHA-256, writes `$DATA/models/manifest.json` with HF revision, pack SHA-256/size, runtime/checkpoint SHA-256 from HF manifest, mlx-audio version/git commit, languages.
 - `voice-input-server doctor [--json]` checks config, dirs, SQLite/FTS5, manifest, MLX `/v1/models`; never prints tokens.
@@ -32,7 +33,7 @@ voice-input-server version
 `serve` holds a single-instance flock on `$DATA/run/server.lock`, binds `0.0.0.0:8720` by default, logs JSON-ish lines to daily `$DATA/logs/server.log.YYYY-MM-DD` (no tokens), handles SIGINT/SIGTERM: cancels active prompt, sends `capture.stop` server_shutdown, stops supervisor child and removes pid file.
 
 ## LaunchAgent
-- `server/launchd/com.alex.voiceinput.server.plist` (label `com.alex.voiceinput.server`, RunAtLoad, KeepAlive, ThrottleInterval 10, logs `$DATA/logs/launchd.{out,err}.log`).
+- `server/launchd/com.alex.voiceinput.server.plist` (label `com.alex.voiceinput.server`, RunAtLoad, KeepAlive dict `SuccessfulExit=false/NetworkState=false`, ThrottleInterval 5, ProcessType Standard, logs `$DATA/logs/launchd.{out,err}.log`).
 - `server/scripts/install.sh` builds release, renders plist for current `$HOME`/repo paths (backs up existing plist), `launchctl bootstrap gui/$UID`.
 - `server/scripts/uninstall.sh [--purge]` bootouts, backs up/removes plist, keeps data unless `--purge`.
 - `server/scripts/fetch-models.sh` wraps `models fetch` (builds if needed).

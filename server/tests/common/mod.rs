@@ -55,6 +55,11 @@ pub async fn spawn_with_engine<F: FnOnce(&mut Config)>(
     let tmp = TempDir::new().unwrap();
     let mut cfg = Config::default();
     cfg.paths.data_dir = tmp.path().to_string_lossy().to_string();
+    cfg.storage.prompts_dir = tmp
+        .path()
+        .join("Documents/voice/input")
+        .to_string_lossy()
+        .to_string();
     cfg.server.bind = "127.0.0.1".into();
     cfg.server.port = 8720;
     cfg.auth.client_token = CLIENT_TOKEN.into();

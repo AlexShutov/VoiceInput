@@ -28,13 +28,19 @@ pub fn run_retention(
         if let Ok(cands) = db.audio_retention_candidates(cutoff) {
             for c in cands {
                 let mut removed = 0;
+                let mut parents: Vec<PathBuf> = Vec::new();
                 for rel in [&c.archive_path, &c.asr_audio_path].into_iter().flatten() {
                     let path = resolve_rel(paths, rel);
                     if path.exists() && std::fs::remove_file(&path).is_ok() {
                         removed += 1;
+                        if let Some(parent) = path.parent() {
+                            parents.push(parent.to_path_buf());
+                        }
                     }
                 }
-                let _ = std::fs::remove_dir(paths.prompts_dir.join(&c.id));
+                for parent in parents {
+                    let _ = std::fs::remove_dir(&parent);
+                }
                 if db.clear_audio_fields(&c.id, now).is_ok() {
                     report.audio_prompts_cleared += 1;
                     report.files_removed += removed;
