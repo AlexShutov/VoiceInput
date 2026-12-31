@@ -95,7 +95,6 @@ command_fuzzy_max_distance = 1
 command_match_window_tokens = 4
 listen_when_no_puck_commands_enabled = false
 button_mode = "toggle"
-button_long_press_ms = 2000
 auto_stop_on_silence_ms = 30000
 auto_stop_on_max = true
 source_lost_grace_ms_puck = 90000

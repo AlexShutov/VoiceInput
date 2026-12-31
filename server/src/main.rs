@@ -292,10 +292,10 @@ async fn serve(config_path: &Path, args: ServeArgs) -> Result<i32> {
         data_dir = %paths.data_dir.display(),
         "voice-input-server listening"
     );
-    let (sig_tx, sig_rx) = tokio::sync::oneshot::channel::<()>();
+    let (sig_tx, mut sig_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         wait_for_signal().await;
-        let _ = sig_tx.send(());
+        let _ = sig_tx.send(true);
     });
     let engine = running.engine.clone();
     let sup_for_stop = supervisor.clone();
@@ -308,14 +308,21 @@ async fn serve(config_path: &Path, args: ServeArgs) -> Result<i32> {
     let make_service = running
         .router
         .into_make_service_with_connect_info::<SocketAddr>();
-    let serve_fut = async move { axum::serve(listener, make_service).await };
+    let mut sig_rx_serve = sig_rx.clone();
+    let serve_fut = async move {
+        axum::serve(listener, make_service)
+            .with_graceful_shutdown(async move {
+                let _ = sig_rx_serve.changed().await;
+            })
+            .await
+    };
     tokio::pin!(serve_fut);
-    let mut sig_rx = sig_rx;
     let res: Result<(), std::io::Error> = tokio::select! {
         r = &mut serve_fut => r,
-        _ = &mut sig_rx => {
+        _ = sig_rx.changed() => {
             tracing::info!("shutdown signal received");
             engine.shutdown().await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), &mut serve_fut).await;
             if let Some(sup) = sup_for_stop {
                 sup.stop().await;
             }

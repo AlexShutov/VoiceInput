@@ -154,7 +154,9 @@ pub enum EngineCmd {
     Query {
         reply: oneshot::Sender<EngineSnapshot>,
     },
-    Shutdown,
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -438,7 +440,16 @@ impl EngineHandle {
     }
 
     pub async fn shutdown(&self) {
-        let _ = self.tx.send(EngineCmd::Shutdown).await;
+        let (rtx, rrx) = oneshot::channel();
+        if self
+            .tx
+            .send(EngineCmd::Shutdown { reply: rtx })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let _ = rrx.await;
     }
 }
 
@@ -933,8 +944,9 @@ impl Engine {
                 }
                 cmd = rx.recv() => {
                     match cmd {
-                        Some(EngineCmd::Shutdown) => {
+                        Some(EngineCmd::Shutdown { reply }) => {
                             self.handle_shutdown().await;
+                            let _ = reply.send(());
                             break;
                         }
                         Some(cmd) => self.dispatch(cmd).await,
@@ -1053,7 +1065,7 @@ impl Engine {
                 let _ = reply.send(snap);
             }
             EngineCmd::Tick => self.handle_tick().await,
-            EngineCmd::Shutdown => {}
+            EngineCmd::Shutdown { .. } => {}
         }
     }
 
@@ -2555,18 +2567,14 @@ impl Engine {
         Ok(())
     }
 
-    fn begin_finalize(
+    fn prepare_finalize(
         &mut self,
         mut pre_error: Option<(String, String)>,
         mut truncated: bool,
         record_end_raw: u64,
         mut extra_warnings: Vec<String>,
-        now_c: u64,
-        _now_w: u64,
-    ) {
-        let Some(rec) = self.active_recording.take() else {
-            return;
-        };
+    ) -> Option<PreparedFinalize> {
+        let rec = self.active_recording.take()?;
         let buf_end = rec.buffer.end_pos();
         let max_end = rec
             .record_start_sample
@@ -2587,7 +2595,6 @@ impl Engine {
             truncated = true;
             warnings.push("buffer_truncated".into());
         }
-        // live fallback text from words within [record_start, actual_end]
         let live_fallback = self
             .streams
             .get(&rec.stream_canonical)
@@ -2616,6 +2623,9 @@ impl Engine {
             })
             .filter(|(t, _)| !t.trim().is_empty());
         let duration_ms = slice.mono.len() as u64 * 1000 / 16_000;
+        if pre_error.is_none() && truncated {
+            pre_error = Some(("recording_too_long".into(), "recording truncated".into()));
+        }
         let meta = FinalizingMeta {
             prompt_id: rec.prompt_id.clone(),
             stream_canonical: rec.stream_canonical.clone(),
@@ -2644,9 +2654,24 @@ impl Engine {
             start_phrase_span: rec.start_phrase_span,
             stop_phrase_span: rec.stop_phrase_span,
         };
-        if pre_error.is_none() && truncated {
-            pre_error = Some(("recording_too_long".into(), "recording truncated".into()));
-        }
+        Some((meta, slice, pre_error, warnings))
+    }
+
+    fn begin_finalize(
+        &mut self,
+        pre_error: Option<(String, String)>,
+        truncated: bool,
+        record_end_raw: u64,
+        extra_warnings: Vec<String>,
+        now_c: u64,
+        _now_w: u64,
+    ) {
+        let Some((meta, slice, pre_error, warnings)) =
+            self.prepare_finalize(pre_error, truncated, record_end_raw, extra_warnings)
+        else {
+            return;
+        };
+        let stream_canonical = meta.stream_canonical.clone();
         self.finalizing.insert(meta.prompt_id.clone(), meta.clone());
         let cfg = self.cfg.clone();
         let db = self.db.clone();
@@ -2654,13 +2679,14 @@ impl Engine {
         let asr = self.asr.clone();
         let cmd_tx = self.cmd_tx.clone();
         tokio::spawn(async move {
-            finalize::finalize_task(
-                cfg, db, archive, asr, meta, slice, pre_error, warnings, cmd_tx,
+            let done = finalize::finalize_task(
+                cfg, db, archive, asr, meta, slice, pre_error, warnings, false,
             )
             .await;
+            let _ = cmd_tx.send(EngineCmd::FinalizeDone(Box::new(done))).await;
         });
         // remove fresh/suspended stream, or defer capture.stop on commands stream
-        let action = self.streams.get(&rec.stream_canonical).map(|s| {
+        let action = self.streams.get(&stream_canonical).map(|s| {
             (
                 s.activation != Activation::Commands || (s.suspended && !s.connected),
                 s.deferred_stop_reason,
@@ -2672,7 +2698,7 @@ impl Engine {
         });
         if let Some((remove_now, deferred, connected, deadline_none, current_id, src)) = action {
             if remove_now {
-                self.remove_stream(&rec.stream_canonical);
+                self.remove_stream(&stream_canonical);
             } else if let Some(reason) = deferred
                 && connected
                 && deadline_none
@@ -2682,7 +2708,7 @@ impl Engine {
                     reason,
                 };
                 let _ = self.send_env_to_source(&src, &env("capture.stop", &payload));
-                if let Some(sm) = self.streams.get_mut(&rec.stream_canonical) {
+                if let Some(sm) = self.streams.get_mut(&stream_canonical) {
                     sm.deferred_stop_reason = None;
                     sm.close_deadline_clock = Some(now_c + 500);
                 }
@@ -2771,15 +2797,20 @@ impl Engine {
             kind = ?source.kind,
             id = %source.id,
             code = %payload.code,
-            "client reported error"
+            "source reported error"
         );
-        if payload.code == "mic_unavailable" && source.kind != SourceKind::Puck {
+        let source_unavailable = match source.kind {
+            SourceKind::Puck => payload.code == "audio_unavailable" || payload.code == "muted",
+            _ => payload.code == "mic_unavailable",
+        };
+        if source_unavailable {
             let now_c = self.clock_ms();
             if let Some(req) = self.capture_requests.remove(&source) {
                 self.cancelled_captures.insert(req.stream_id, now_c + 2000);
             }
             self.source_unavailable_until.insert(source, now_c + 5000);
             self.reconcile_capture(now_c);
+            self.broadcast_state();
         }
     }
 
@@ -3986,11 +4017,124 @@ impl Engine {
         }
     }
 
-    async fn handle_shutdown(&mut self) {
+    async fn finalize_active_for_shutdown(&mut self) {
         let now_w = now_ms();
-        if self.active_recording.is_some() {
-            self.cancel_active("server_shutdown", now_w).await;
-        }
+        let end_raw = self
+            .active_recording
+            .as_ref()
+            .map(|r| r.buffer.end_pos())
+            .unwrap_or(0);
+        let Some((meta, slice, pre_error, warnings)) = self.prepare_finalize(
+            Some(("server_shutdown".into(), "server shutting down".into())),
+            true,
+            end_raw,
+            vec!["server_shutdown".into()],
+        ) else {
+            return;
+        };
+        let meta_fallback = meta.clone();
+        let duration_ms = slice.mono.len() as u64 * 1000 / 16_000;
+        let res = tokio::time::timeout(
+            std::time::Duration::from_millis(2000),
+            finalize::finalize_task(
+                self.cfg.clone(),
+                self.db.clone(),
+                self.archive.clone(),
+                self.asr.clone(),
+                meta,
+                slice,
+                pre_error,
+                warnings,
+                true,
+            ),
+        )
+        .await;
+        let done = match res {
+            Ok(done) => done,
+            Err(_) => {
+                tracing::warn!(
+                    prompt_id = %meta_fallback.prompt_id,
+                    "shutdown finalize timeout; writing live fallback"
+                );
+                self.shutdown_fallback_done(meta_fallback, duration_ms, now_w)
+            }
+        };
+        self.handle_finalize_done(done).await;
+    }
+
+    fn shutdown_fallback_done(
+        &self,
+        meta: FinalizingMeta,
+        duration_ms: u64,
+        now_w: u64,
+    ) -> FinalizeDone {
+        let (text, words) = meta.live_fallback.clone().unwrap_or_default();
+        let text = text.trim().to_string();
+        let transcript_id = if text.is_empty() {
+            None
+        } else {
+            Some(NewId::generate().to_string())
+        };
+        let transcript = transcript_id
+            .as_ref()
+            .map(|tid| crate::db::TranscriptWrite {
+                id: tid.clone(),
+                prompt_id: meta.prompt_id.clone(),
+                model: self.asr.info().model_name,
+                language: meta.language.clone(),
+                text: text.clone(),
+                words,
+                source: "shutdown_fallback".into(),
+                created_at_ms: now_w,
+                updated_at_ms: now_w,
+            });
+        let delivery = if !text.is_empty() {
+            if meta.target_client_id.is_some() {
+                DeliveryStatus::Pending
+            } else {
+                DeliveryStatus::NoTarget
+            }
+        } else {
+            DeliveryStatus::NotRequired
+        };
+        let error = ErrorDetail::new("server_shutdown", "server shutting down");
+        let _ = self.db.finalize_prompt(&crate::db::FinalizeWrite {
+            id: meta.prompt_id.clone(),
+            status: PromptStatus::Ready,
+            truncated: meta.truncated,
+            ended_at_ms: now_w,
+            duration_ms,
+            delivery_status: delivery,
+            delivery_error: (delivery == DeliveryStatus::NoTarget).then(|| "no_target".to_string()),
+            archive: None,
+            archive_mismatch: false,
+            asr_audio_path: None,
+            asr_model: Some(self.asr.info().model_name),
+            asr_transcript_source: Some("shutdown_fallback".into()),
+            error_code: Some("server_shutdown".into()),
+            warnings_json: Some(r#"["shutdown_finalize_timeout"]"#.into()),
+            metadata_json: None,
+            transcript,
+            updated_at_ms: now_w,
+        });
+        let outcome = FinalizeOutcome {
+            status: PromptStatus::Ready,
+            transcript_id,
+            text: Some(text),
+            language: meta.language.clone(),
+            duration_ms,
+            archived: false,
+            archive_upload_expected: false,
+            error: Some(error),
+            warnings: vec!["shutdown_finalize_timeout".into()],
+            delivery_provisional: delivery,
+            ended_at_ms: now_w,
+        };
+        FinalizeDone { meta, outcome }
+    }
+
+    async fn handle_shutdown(&mut self) {
+        self.finalize_active_for_shutdown().await;
         let mut to_stop: Vec<(SourceKey, String)> = Vec::new();
         for s in self.streams.values() {
             if s.activation == Activation::Commands && s.connected {
@@ -4004,6 +4148,24 @@ impl Engine {
             };
             let _ = self.send_env_to_source(&src, &env("capture.stop", &payload));
         }
+        let close = ConnOut::Close {
+            code: 4413,
+            reason: "server_shutdown".into(),
+        };
+        for c in self.clients.values() {
+            if c.online
+                && let Some(tx) = &c.tx
+            {
+                let _ = tx.try_send(close.clone());
+            }
+        }
+        for p in self.pucks.values() {
+            if p.online
+                && let Some(tx) = &p.tx
+            {
+                let _ = tx.try_send(close.clone());
+            }
+        }
         let ids: Vec<String> = self.streams.keys().cloned().collect();
         for cid in ids {
             let _ = self.remove_stream(&cid);
@@ -4011,6 +4173,12 @@ impl Engine {
     }
 }
 
+type PreparedFinalize = (
+    FinalizingMeta,
+    BufferSlice,
+    Option<(String, String)>,
+    Vec<String>,
+);
 type FinalizeAction = (Option<(String, String)>, bool, u64, Vec<String>);
 
 enum AsrAction {

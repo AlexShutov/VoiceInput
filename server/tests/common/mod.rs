@@ -279,6 +279,27 @@ impl WsClient {
     pub async fn close(&mut self) {
         let _ = self.ws.close(None).await;
     }
+    pub async fn recv_close(&mut self, timeout_ms: u64) -> Option<(u16, String)> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            match tokio::time::timeout(remaining, self.ws.next()).await {
+                Ok(Some(Ok(Message::Close(Some(cf))))) => {
+                    return Some((cf.code.into(), cf.reason.to_string()));
+                }
+                Ok(Some(Ok(Message::Close(None)))) => return Some((1005, String::new())),
+                Ok(Some(Ok(Message::Ping(p)))) => {
+                    let _ = self.ws.send(Message::Pong(p)).await;
+                }
+                Ok(Some(Ok(_))) => {}
+                Ok(Some(Err(_))) | Ok(None) => return None,
+                Err(_) => return None,
+            }
+        }
+    }
 }
 
 pub fn hello_envelope(hello: &ClientHello) -> WsEnvelope {

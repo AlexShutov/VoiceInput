@@ -1,4 +1,4 @@
-use super::{EngineCmd, FinalizeDone, FinalizeOutcome, FinalizingMeta};
+use super::{FinalizeDone, FinalizeOutcome, FinalizingMeta};
 use crate::archive::{ArchiveAssets, ArchiveError, ArchiveManager};
 use crate::asr::{AsrService, BiasContext, FileOptions, Word, words_from_text_span};
 use crate::audio::commands::{normalize_word, token_matches, tokenize_phrase};
@@ -6,7 +6,6 @@ use crate::config::Config;
 use crate::db::{ArchiveRecord, Db, FinalizeWrite, TranscriptWrite, WordRecord};
 use crate::util::now_ms;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use voiceinput_protocol::NewId;
 use voiceinput_protocol::msg::{DeliveryStatus, ErrorDetail, PromptStatus};
 
@@ -20,8 +19,8 @@ pub async fn finalize_task(
     slice: crate::audio::recording::BufferSlice,
     pre_error: Option<(String, String)>,
     mut warnings: Vec<String>,
-    cmd_tx: mpsc::Sender<EngineCmd>,
-) {
+    skip_final_asr: bool,
+) -> FinalizeDone {
     let now_run = now_ms();
     let duration_ms = slice.mono.len() as u64 * 1000 / 16_000;
     let mut meta = meta;
@@ -44,13 +43,7 @@ pub async fn finalize_task(
             delivery_provisional: DeliveryStatus::NotRequired,
             ended_at_ms: now_run,
         };
-        let _ = cmd_tx
-            .send(EngineCmd::FinalizeDone(Box::new(FinalizeDone {
-                meta,
-                outcome,
-            })))
-            .await;
-        return;
+        return FinalizeDone { meta, outcome };
     }
 
     // Archive (FLAC + asr_mono.wav) in blocking pool.
@@ -97,13 +90,7 @@ pub async fn finalize_task(
             delivery_provisional: DeliveryStatus::NotRequired,
             ended_at_ms: now_run,
         };
-        let _ = cmd_tx
-            .send(EngineCmd::FinalizeDone(Box::new(FinalizeDone {
-                meta,
-                outcome,
-            })))
-            .await;
-        return;
+        return FinalizeDone { meta, outcome };
     }
     let assets = assets.unwrap();
     let archive_record = ArchiveRecord {
@@ -119,7 +106,7 @@ pub async fn finalize_task(
     };
     let asr_audio_path = assets.asr_mono.as_ref().map(|m| m.path_rel.clone());
 
-    // Final ASR pass with retries.
+    // Final ASR pass with retries (skipped on graceful shutdown for a bounded 2 s finalize).
     let pcm: Arc<[f32]> = Arc::from(slice.mono.clone());
     let opts = FileOptions {
         language: meta.language.clone(),
@@ -131,7 +118,7 @@ pub async fn finalize_task(
     };
     let mut final_result: Option<crate::asr::FileTranscript> = None;
     let mut last_err = String::new();
-    for attempt in 0..3 {
+    for attempt in 0..if skip_final_asr { 0 } else { 3 } {
         let timeout_ms = cfg
             .asr
             .mlx_request_timeout_ms
@@ -217,7 +204,34 @@ pub async fn finalize_task(
             }
         }
         None => {
-            if let Some((fb_text, fb_words)) = meta
+            if skip_final_asr {
+                if let Some((fb_text, fb_words)) = meta
+                    .live_fallback
+                    .clone()
+                    .filter(|(t, _)| !t.trim().is_empty())
+                {
+                    warnings.push("shutdown_live_fallback".into());
+                    let tid = NewId::generate().to_string();
+                    (
+                        fb_text,
+                        records_to_words(&fb_words),
+                        "live_fallback".to_string(),
+                        PromptStatus::Ready,
+                        pre_error.map(|(c, m)| ErrorDetail::new(c, m)),
+                        Some(tid),
+                    )
+                } else {
+                    warnings.push("shutdown_no_asr".into());
+                    (
+                        String::new(),
+                        Vec::new(),
+                        "shutdown".to_string(),
+                        PromptStatus::Ready,
+                        pre_error.map(|(c, m)| ErrorDetail::new(c, m)),
+                        None,
+                    )
+                }
+            } else if let Some((fb_text, fb_words)) = meta
                 .live_fallback
                 .clone()
                 .filter(|(t, _)| !t.trim().is_empty())
@@ -357,12 +371,7 @@ pub async fn finalize_task(
         delivery_provisional: delivery_status,
         ended_at_ms: now_run,
     };
-    let _ = cmd_tx
-        .send(EngineCmd::FinalizeDone(Box::new(FinalizeDone {
-            meta,
-            outcome,
-        })))
-        .await;
+    FinalizeDone { meta, outcome }
 }
 
 fn records_to_words(recs: &[WordRecord]) -> Vec<Word> {

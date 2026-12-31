@@ -8,7 +8,7 @@
 2. **Захват микрофона ПК (WASAPI)**: по `capture.start` (режим непрерывных команд, если включено) или по локальному хоткею; нативный формат → моно для ASR (даунмикс + ресемпл 16 кГц) → PCM16LE кадры 20 мс по WS с заголовком протокола; параллельно кольцо исходного качества (частота устройства, оригинальные каналы) для архива.
 3. **Активность ввода**: раз в 1 с `activity {idle_ms, last_input}` через `GetLastInputInfo`; содержимое нажатий не передаётся.
 4. **Хоткей PTT**: по умолчанию правый Ctrl (hold / двойной тап toggle, настраивается), Esc отменяет запись; в активном commands-потоке хоткей шлёт `button {action:"tap"|"down"|"up"}`, без потока — свежий `audio.begin activation:"hotkey"` + кадры; цель такой записи — этот ПК (one-shot).
-5. **Вставка текста**: получает `text` → вставляет в активное окно (по умолчанию: сохранить буфер обмена → положить текст → отправить Ctrl+V через SendInput → восстановить буфер; альтернатива — Unicode-печать через `SendInput` с `KEYEVENTF_UNICODE`) → `text.ack`.
+5. **Вставка текста**: получает `text` → вставляет в активное окно (по умолчанию: сохранить буфер обмена → положить текст → отправить Ctrl+V через SendInput → восстановить буфер; альтернатива — Unicode-печать через `SendInput` с `KEYEVENTF_UNICODE`) → `text.ack`. **Live-печать паритетна macOS-клиенту (решение W-02)**: `preview` печатается в фокусное поле по мере диктовки Unicode-печатью (допечатывание суффикса/замена бэкспейсами), финальный `text` заменяет preview без дублей, `failed`/`cancelled` очищает черновик. Повторной доставки текста нет (D20); клиентский resume аудио-потока после обрыва WS — вне MVP (сервер поддерживает resume для шайбы, клиент после реконнекта начинает новый поток).
 6. **Архив исходного качества**: после `recording.finalized` (если этот ПК был источником `win_mic`) вырезает срез из локального кольца по `record_start_sample/record_end_sample`, кодирует FLAC lossless, отправляет `PUT /api/v1/prompts/{id}/archive-audio` с client-токеном.
 7. **Настройки/онбординг**: server URL + client token (пользователь копирует токен с Mac), имя клиента, зона (`win` по умолчанию), микрофон, хоткей, метод вставки, язык, автозапуск, галочка голосовых команд; проверка подключения и тест микрофона/вставки.
 
@@ -48,12 +48,13 @@ windows-client/
 
 ```
 Сервер (MacBook: ws://<mac>:8720/ws/client)
-  │ hello_ok / target / state / language / capture.start / capture.stop / recording.* / text / preview
+  │ hello_ok / target / state / language / capture.start / capture.stop / recording.started / recording.finalized / text / preview
   ▼
 ws.rs ──► ClientState ──► tray UI + окно настроек
   ├─ capture.start (commands) ──► capture.rs (WASAPI mic → 16k mono кадры) ──► WS binary
   │        └─ исходное качество ──► archive.rs (срез по finalized → FLAC → HTTP PUT)
   ├─ hotkey ──► button tap/down/up (в commands-потоке) ИЛИ audio.begin(hotkey)+frames (свежий поток)
+  ├─ preview ──► injection.rs (live-печать черновика Unicode) ──► финал text заменяет preview
   ├─ text ──► injection.rs ──► text.ack
   └─ activity (GetLastInputInfo) каждые 1 с ──► WS activity
 ```
@@ -61,8 +62,8 @@ ws.rs ──► ClientState ──► tray UI + окно настроек
 ## 4. Сетевая специфика Windows и провижининг
 
 - Клиент делает только исходящие соединения к серверу (WS/HTTP), входящих портов не открывает → брандмауэр Windows не мешает (исходящие разрешены по умолчанию). Исключение — если пользователь настроит прокси/антивирус; документировать.
-- Адрес сервера: `ws://MacBook-Pro.local:8720/ws/client` (mDNS/`.local` обычно резолвится в Windows 10/11; при проблемах — статический DHCP-резерв на роутере и IP в настройках, либо установка Bonjour не требуется, проверить на реальной сети). Настройка `server.ws_url` + `server.http_base` в конфиге; кнопка «Проверить подключение».
-- Токен: пользователь копирует `client_token` с MacBook (из `~/Library/Application Support/VoiceInputServer/config.toml` или через `voice-input-server tokens show client`; в install-скрипте предусмотреть вывод) и вставляет в настройки Windows-клиента (или файл конфига). Токен хранится в конфиге с правами текущего пользователя (NTFS ACL пользователя; не логировать). Позже — pairing-код/QR (вне MVP).
+- Адрес сервера: поддерживаются и IP, и имя `.local`; **предпочтительно IP MacBook со статическим DHCP-резервом на роутере** (mDNS/`.local` в Windows 10/11 без Bonjour не гарантирован — онбординг проверяет резолв и предлагает ввести IP при неудаче). В конфиге по умолчанию `ws://MacBook-Pro.local:8720/ws/client`, поля `server.ws_url` + `server.http_base` редактируемые; кнопка «Проверить подключение».
+- Токен: пользователь копирует `client_token` с MacBook из `~/Library/Application Support/VoiceInputServer/config.toml` (0600; значение `client_token`) и вставляет в настройки Windows-клиента (или файл конфига). CLI `voice-input-server tokens` умеет только `generate`/`check` (существующие токены не печатает — `tokens show` не существует). Токен хранится в конфиге с правами текущего пользователя (NTFS ACL пользователя; не логировать). Позже — pairing-код/QR (вне MVP).
 - Часовые пояса: протокол в UTC ms; клиент отображает локальное время.
 - Доменная сеть/VPN: если MacBook в другой сети (поездка), Windows-клиент не найдёт сервер — статус «Сервер недоступен», переподключение с backoff; дома при возвращении MacBook снова доступен.
 

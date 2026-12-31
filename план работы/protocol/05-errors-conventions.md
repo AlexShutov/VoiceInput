@@ -61,8 +61,8 @@ HTTP-статус подбирается по смыслу (см. `04-http-api.m
 | `idle_timeout` | — / WS 4408 | WS | соединение молчит дольше idle_timeout |
 | `duplicate_connection` | — / WS 4403 | WS | дубликат `client_id`/`device_id`; старое соединение закрыто |
 | `unexpected_message` | — | WS | сообщение недопустимо в текущем состоянии (например, `audio.begin` при уже открытом потоке) |
-| `mic_unavailable` | — | WS client | клиент не смог начать захват (нет устройства/разрешения); сервер выбирает фолбэк |
-| `audio_unavailable` | — | WS puck | шайба не может начать поток (кодек занят, политика батареи и т.п.) |
+| `mic_unavailable` | — | WS client | клиент не смог начать захват (нет устройства/разрешения); сервер сразу снимает pending `capture.start` и выбирает фолбэк |
+| `audio_unavailable` | — | WS puck | шайба не может начать поток (кодек занят, политика батареи и т.п.); сервер сразу снимает pending `capture.start` и берёт резервный источник цели (без таймаута 800 мс) |
 | `muted` | — | WS puck | шайба в mute: `capture.start`/`audio.begin` отклонены до `mute.set false` |
 | `no_target` | 409 | WS/HTTP | нет онлайн-клиента для цели |
 | `target_offline` | — | WS/HTTP | выбранный клиент офлайн; текст не доставлен (сохранён в архиве) |
@@ -85,7 +85,7 @@ HTTP-статус подбирается по смыслу (см. `04-http-api.m
 | `storage_error` | 500/507 | HTTP/WS | ошибка диска/БД: промпт `failed`, принятое аудио остаётся в `audio/tmp/<prompt_id>/` для ручного восстановления (хранится 7 дней), предупреждение в `/status` |
 | `server_restart` | — | метаданные промпта | сервер перезапущен во время recording/processing: промпт `failed`, pending-доставка → `unknown` |
 | `rate_limited` | 429 | HTTP | слишком частые запросы (поиск/экспорт); Retry-After |
-| `server_shutdown` | WS 4413 | WS | сервер завершается |
+| `server_shutdown` | WS 4413 | WS | сервер завершается: активная запись финализируется `status=ready, truncated=true, error.code=server_shutdown`, затем close 4413 |
 | `internal_error` | 500 | все | непредвиденная ошибка (в логе — подробности, наружу — без внутренних путей/секретов) |
 
 Правила:

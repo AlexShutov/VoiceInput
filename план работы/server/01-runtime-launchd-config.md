@@ -119,9 +119,8 @@ voice-input-server version                                 # версия сер
 version = 1
 
 [server]
-bind = "0.0.0.0"            # адрес привязки при lan_policy="always"
+bind = "0.0.0.0"            # адрес привязки при lan_policy="always"; при поездке вручную можно "127.0.0.1"
 lan_policy = "always"        # MVP: только always (D16); trusted_subnets не делаем
-bind = "0.0.0.0"             # при поездке вручную можно "127.0.0.1"
 port = 8720
 instance_name = "voiceinput" # mDNS instance
 mdns_enabled = true
@@ -205,7 +204,7 @@ command_fuzzy_max_distance = 1   # Левенштейн для слова "пр�
 command_match_window_tokens = 4
 listen_when_no_puck_commands_enabled = false  # непрерывное прослушивание на встроенном микрофоне Mac по умолчанию выкл (приватность/батарея)
 button_mode = "toggle"          # "toggle" (button.action="tap") | "hold" ("down"/"up") — информационно: сервер реагирует на action
-button_long_press_ms = 2000     # долгое нажатие — только локальное действие шайбы (экран/сон); запись не отменяет
+button_long_press_ms = 2000     # информационно/локально у шайбы; сервер поле не использует (принимается для совместимости)
 auto_stop_on_silence_ms = 30000   # страховка для режима команд (если не сказали "конец промпта")
 auto_stop_on_max = true
 source_lost_grace_ms_puck = 90000    # ожидание resume после обрыва потока шайбы (буфер 60 с + реконнект)

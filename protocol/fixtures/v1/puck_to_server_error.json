@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "error",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "code": "audio_unavailable",
+    "details": {
+      "reason": "battery_policy"
+    },
+    "message": "voice listen disabled on battery"
+  }
+}

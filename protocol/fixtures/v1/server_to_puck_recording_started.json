@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "type": "recording.started",
+  "ts_ms": 1767225601100,
+  "payload": {
+    "activation": "button",
+    "archive_upload_requested": false,
+    "language": "ru",
+    "max_duration_ms": 300000,
+    "prompt_id": "0195c1a0-1111-7222-8333-444455556666",
+    "source_id": "puck-01",
+    "source_kind": "puck",
+    "started_at_ms": 1767225601098,
+    "stream_id": "a1b2c3d4-1111-4222-8333-444455556666",
+    "target_client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+    "target_reason": "trigger",
+    "target_zone": "mac"
+  }
+}

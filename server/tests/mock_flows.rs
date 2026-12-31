@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use futures_util::StreamExt;
 use serde_json::json;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::sleep;
 use voice_input_server::archive::wav::build_wav_pcm16;
 use voice_input_server::asr::mock::{MockScript, MockStreamEvent, MockWord};
@@ -592,6 +592,7 @@ async fn puck_stereo_commands_and_usb_button() {
         .await
         .expect("finalized");
     assert_eq!(fin.payload["status"], json!("ready"));
+    assert_eq!(fin.payload["text"], json!("Открой файл"));
     assert_eq!(fin.payload["duration_ms"], json!(3720));
     let prompt_id = fin.payload["prompt_id"].as_str().unwrap().to_string();
     let text_env = client
@@ -676,6 +677,137 @@ async fn puck_stereo_commands_and_usb_button() {
     assert_eq!(err.payload["code"], json!("muted"));
     puck.close().await;
     client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn puck_error_audio_unavailable_falls_back_immediately() {
+    let server = spawn_mock(|_cfg| {}, commands_script()).await;
+    let mut client = WsClient::connect_client(&server).await;
+    let client_id = valid_uuid();
+    let hello = client_hello(&client_id, "Mac", "mac", false);
+    client.send_env("hello", None, &hello).await;
+    let _ = client.wait_type("hello_ok", 1000).await.expect("hello_ok");
+
+    let mut puck = WsClient::connect_puck(&server).await;
+    let ph = puck_hello("puck-01", "mac", PowerSource::Usb, Some(true));
+    puck.send_env("hello", None, &ph).await;
+    let _ = puck
+        .wait_type("hello_ok", 1000)
+        .await
+        .expect("puck hello_ok");
+    let _stream_id = extract_stream_id(&mut puck).await;
+
+    // Client now allows voice commands on its mic; puck is still preferred source.
+    client
+        .send_env("preferences.set", None, &json!({"voice_commands": true}))
+        .await;
+    sleep(Duration::from_millis(80)).await;
+    let before = client.drain(100).await;
+    assert!(
+        !before.iter().any(|e| e.typ == "capture.start"),
+        "client mic must not start while puck capture is pending"
+    );
+
+    let t0 = Instant::now();
+    puck.send_env(
+        "error",
+        None,
+        &json!({
+            "code": "audio_unavailable",
+            "message": "voice listen disabled on battery",
+            "details": {"reason": "battery_policy"}
+        }),
+    )
+    .await;
+    let cs = client
+        .wait_type("capture.start", 500)
+        .await
+        .expect("client capture.start on immediate fallback");
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "fallback must not wait for 800 ms timeout, took {elapsed:?}"
+    );
+    let c_stream = cs.payload["stream_id"].as_str().unwrap().to_string();
+    assert_eq!(cs.payload["activation"], json!("commands"));
+    assert_eq!(cs.payload["channels"], json!(1));
+    client
+        .send_env("audio.begin", None, &audio_begin_commands_client(&c_stream))
+        .await;
+
+    puck.close().await;
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn graceful_shutdown_finalizes_active_recording_and_closes_4413() {
+    let server = spawn_mock(|_cfg| {}, commands_script()).await;
+    let mut client = WsClient::connect_client(&server).await;
+    let client_id = valid_uuid();
+    let hello = client_hello(&client_id, "Mac", "mac", true);
+    client.send_env("hello", None, &hello).await;
+    let _ = client.wait_type("hello_ok", 1000).await.expect("hello_ok");
+    let stream_id = extract_stream_id(&mut client).await;
+    client
+        .send_env(
+            "audio.begin",
+            None,
+            &audio_begin_commands_client(&stream_id),
+        )
+        .await;
+    let mut frames = FrameGenerator::new(1);
+    frames.send_frames(&mut client, 120).await;
+    let started = client
+        .wait_type("recording.started", 2000)
+        .await
+        .expect("recording.started");
+    let prompt_id = started.payload["prompt_id"].as_str().unwrap().to_string();
+    frames.send_frames(&mut client, 130).await; // total 5 s: prompt words committed at 4 s
+    sleep(Duration::from_millis(150)).await;
+
+    let t0 = Instant::now();
+    server.engine.shutdown().await;
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(2300),
+        "graceful shutdown must finalize within ~2 s, took {elapsed:?}"
+    );
+
+    let fin = client
+        .wait_type("recording.finalized", 1000)
+        .await
+        .expect("recording.finalized on shutdown");
+    assert_eq!(fin.payload["prompt_id"], json!(prompt_id));
+    assert_eq!(fin.payload["status"], json!("ready"));
+    assert_eq!(fin.payload["truncated"], json!(true));
+    assert_eq!(fin.payload["error"]["code"], json!("server_shutdown"));
+    let text = fin.payload["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("открой"),
+        "shutdown finalize should keep live fallback text, got {text:?}"
+    );
+
+    let (code, reason) = client
+        .recv_close(1000)
+        .await
+        .expect("close frame 4413 on shutdown");
+    assert_eq!(code, 4413);
+    assert_eq!(reason, "server_shutdown");
+
+    let row = server
+        .app
+        .db
+        .get_prompt_row_only(&prompt_id)
+        .unwrap()
+        .expect("prompt row");
+    assert_eq!(row.status, voiceinput_protocol::msg::PromptStatus::Ready);
+    assert!(row.truncated);
+    assert_eq!(
+        row.error.as_ref().map(|e| e.code.as_str()),
+        Some("server_shutdown")
+    );
     server.stop().await;
 }
 

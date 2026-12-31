@@ -769,6 +769,7 @@ async fn handle_puck_text(ctx: &mut ConnCtx, raw: &str) -> bool {
         PuckToServer::Battery(b) => app.engine.battery(device_id, b).await,
         PuckToServer::SetLanguage(p) => app.engine.set_language_ws(source, p).await,
         PuckToServer::Cancel(p) => app.engine.cancel(source, p).await,
+        PuckToServer::Error(p) => app.engine.client_error(source, p).await,
         PuckToServer::AudioBegin(p) => {
             if p.channels != app.cfg.audio.channels_puck {
                 let err = ProtocolError::bad_message("channels", "puck audio must be stereo");

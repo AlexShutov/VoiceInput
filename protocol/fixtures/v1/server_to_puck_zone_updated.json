@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "zone.updated",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "pinned": true,
+    "target_client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+    "target_online": true,
+    "zone": "mac"
+  }
+}

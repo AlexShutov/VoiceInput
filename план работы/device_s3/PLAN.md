@@ -11,26 +11,26 @@
   - Waveshare пример `06_mic_test` пишет **16 кГц stereo PCM16** (MIC1/MIC2 раздельно) в PSRAM до 5 с; AEC/wake-word не запускает; динамик PA при записи выключен.
 - **Аудиовыход**: ES8311 (24 бит, 100 дБ SNR, I²C/I²S) → **NS4150B** → пэды под внешний динамик (в комплект обычно не входит). В MVP динамик не обязателен (звуковые подтверждения — опция позже).
 - **Экран**: 1.85″ круглый 360×360, ST77916 (QSPI) + тач CST816S (I²C).
-- **IMU**: QMI8658A (6D, акселерометр + гироскоп; аппаратный Wake-on-Motion (WoM), Any/No/Significant-Motion, Tap; INT1/INT2; по даташиту акселерометр-only low-power 30–55 µA при 3–128 Гц, гироскоп ~651 µA, 6DOF ~0.75–1 мА).
-- **Питание/прочее**: fuel gauge **BQ27220** (I²C) — заряд/напряжение/ток; RTC **PCF85063**; TF-слот (SDMMC 4-bit); батарейный разъём MX1.25 (часто 500 мА·ч в комплектах); кнопки BOOT/PWR; пады I²C/UART/USB.
-- Точные GPIO для LCD/подсветки/тача/IMU/кнопок/батареи/SD брать из **BSP Waveshare** (`examples/esp-idf/06_mic_test/components/esp32_s3_touch_lcd_1_85B`), не угадывать; проверить по схеме `hardware/ESP32-S3-Touch-LCD-1.85B Rev1.1.pdf` разводку INT1/INT2 QMI8658 и кнопок (нужно для пробуждения из deep sleep).
+- **IMU**: QMI8658A (6D, акселерометр + гироскоп; аппаратный Wake-on-Motion (WoM), Any/No/Significant-Motion, Tap; по даташиту акселерометр-only low-power 30–55 µA при 3–128 Гц, гироскоп ~651 µA, 6DOF ~0.75–1 мА). По схеме Rev1.1: **INT1 → GPIO8** (RTC, через R51 0Ω), **INT2 посажен на 3V3** (не использовать), адрес I²C `0x6B`.
+- **Питание/прочее**: fuel gauge **BQ27220** (I²C) — заряд/напряжение/ток; RTC **PCF85063**; TF-слот (SDMMC 4-bit); батарейный разъём MX1.25 (часто 500 мА·ч в комплектах); кнопки BOOT/PWR; зарядник **ETA6098** (STAT только на LED), **VBUS→GPIO нет** — USB определяется по току BQ27220 с гистерезисом (см. `03` §7). Пады I²C/UART/USB.
+- Точные GPIO для LCD/подсветки/тача/IMU/кнопок/батареи/SD зафиксированы по схеме Rev1.1 и BSP в `device_s3/firmware/docs/PINMAP.md`: INT1 QMI8658 → GPIO8, TP_INT → GPIO4, BOOT → GPIO0 (все RTC, wake из deep sleep ext1 ANY_LOW), INT2 → 3V3, PWR — аппаратный latch. На плате в P0 проверить запайку R51 (0Ω).
 
 ## 2. Роль прошивки в системе и протокол
 
 - Источник аудио для сервера: stereo 16 кГц PCM16 (L=MIC1, R=MIC2), кадры 20 мс с 20-байтным заголовком протокола (`protocol/02`), сырой PCM по WS без сжатия (512 кбит/с на LAN).
-- Управление сессиями по протоколу `protocol/03`: `hello/hello_ok`, `capture.start/capture.stop`, `audio.begin/audio.end`, `button {action:"tap"|"down"|"up"}`, `zone.set`, `mute.set`, `set_language`, `preferences.set`, `cancel`, `battery`, `ping/pong`, приём `state/preview/text/zone.updated/config/error`.
+- Управление сессиями по протоколу `protocol/03`: `hello/hello_ok`, `capture.start/capture.stop`, `audio.begin/audio.end`, `button {action:"tap"|"down"|"up"}`, `zone.set`, `mute.set`, `set_language`, `preferences.set`, `cancel`, `battery`, `ping/pong`, приём `state/target/language/preview/recording.started/recording.finalized/zone.updated/config/error` (финал промпта приходит шайбе в `recording.finalized` с полем `text`; отдельное `text` шлётся только целевому клиенту и шайбе в MVP не отправляется).
 - Зона шайбы (`mac`/`win`) выбирается тапом по сектору круглого экрана; сохраняется в NVS; отправляется `zone.set`; сервер ставит закреплённый таргет ввода на клиент зоны (автосброс при офлайне клиента) и шлёт `zone.updated`. Кнопка шайбы закрепление не ставит: цель промпта от кнопки — её зона (one-shot).
 - **Режимы активации (D18)**: **USB-питание** — микрофон слушает всегда (ES7210+I2S, continuous commands-поток), запись стартует только по фразе «начало промпта» и заканчивается по «конец промпта» (кнопка запись не запускает); **батарея** — первое нажатие кнопки BOOT стартует запись и будит экран, повторное останавливает, фразы не парсятся; экран загорается при нажатии/фразе/подъёме и гаснет по таймауту/бездействию/положению на стол; контент экрана — позже.
-- Сон: глубокий сон по умолчанию на батарее, пробуждение от кнопки/тача/WoM (QMI8658); при пробуждении кнопкой запись стартует сразу и первые слова буферизуются в PSRAM до поднятия Wi-Fi, затем досылаются — потери начала фразы нет. **WoM с существенным порогом** («взял в руку и готовлюсь нажать кнопку») реализуется позже, после базовой кнопочной версии: будит экран/Wi-Fi/кольцо pre-roll, но запись не стартует; старт — только кнопкой. Возобновление после обрыва — `audio.begin` с `resume_of_stream_id`, таймлайн продолжается (сервер ждёт до 90 с). На батарее шайба отклоняет `capture.start` (`audio_unavailable`), если непрерывное прослушивание не разрешено её политикой (`voice_listen_on_battery`); на USB continuous commands-поток включён всегда (сервер шлёт `capture.start`).
+- Сон: глубокий сон по умолчанию на батарее, пробуждение от кнопки/тача/WoM (QMI8658); при пробуждении кнопкой запись стартует сразу и первые слова буферизуются в PSRAM до поднятия Wi-Fi, затем досылаются — потери начала фразы нет (pre-roll после deep sleep пуст: `pre_roll_ms=0`). Тач из deep sleep будит по GPIO4 (RTC, ext1). **WoM с существенным порогом** («взял в руку и готовлюсь нажать кнопку») реализуется позже, после MVP (P4b): будит экран/Wi-Fi/кольцо pre-roll, но запись не стартует; старт — только кнопкой. Состояние PRE_ARMED появляется в P4b; в MVP кнопка будит сразу в запись, USB — в ACTIVE/DIM. Возобновление после обрыва — `audio.begin` с `resume_of_stream_id`, таймлайн продолжается (сервер ждёт до 90 с). На батарее шайба отклоняет `capture.start` (`error audio_unavailable`), если непрерывное прослушивание не разрешено её политикой (`voice_listen_on_battery`); на USB continuous commands-поток включён всегда (сервер шлёт `capture.start`).
 - BLE (опционально, фаза 2): быстрый канал управления/пробуждения (зона, кнопка, пробуждение), **не аудио** (ESP32-S3 без LE Audio; сырой PCM по BLE на пределе).
 - В MVP нет: лучеформирования на устройстве (делает сервер), AEC/esp-sr AFE (задел), динамика/звуковых подсказок (задел), ambient-режима (задел), Wi-Fi provisioning через приложение (MVP — USB-serial CLI/NVS).
-- Отдельная прошивка не зависит от кода сервера/клиентов, кроме протокола и крейта `voiceinput-protocol` как эталонной спеки; на C — своя реализация сообщений (cJSON).
+- Отдельная прошивка не зависит от кода сервера/клиентов, кроме протокола и крейта `voiceinput-protocol` как эталонной спеки; на C++17 — своя реализация сообщений (cJSON через RAII-обёртку) и заголовка кадра.
 
 ## 3. Технологический стек и среда разработки
 
 - **ESP-IDF v5.5.4** (именно эта версия в README примеров Waveshare для этой платы; проверить совместимость BSP-компонента).
 - Среда: **VS Code + расширение «Espressif IDF»** (или отдельный Espressif-IDE) с установленным ESP-IDF v5.5.4 и инструментами для `esp32s3`; альтернатива — только CLI (`idf.py`). Пользователь просил «скачать и настроить esp studio» — в плане шаги установки в `device_s3/01-hardware-bringup-toolchain.md`.
-- Язык: **C (C11)** (совместимо с C++ BSP Waveshare; при желании обёртки на C++ — BSP примеры на C++; наш код модулей — C, вызовы BSP из C++ обёртки или напрямую через функции). C++17 допустим для UI-модулей, если удобнее с LVGL (LVGL — C библиотека, вызывается из C).
+- Язык: **C++17** с ООП и явными GoF-паттернами (обязательно по `AGENTS.md`/`знания/методология.md` §4): классы с одной ответственностью, RAII, без процедурного кода и god-объектов. C-интерфейс — только на границе BSP/LVGL/ESP-IDF (тонкие адаптеры); LVGL вызывается из C++-обёрток под `LvLock`. Примеры GoF-ролей: `AudioPipeline` (Facade/Strategy формирования кадров), `NetClient` (State жизненного цикла соединения), `PowerController`/`AppController` (State), `UiController` (Observer), драйверы `ImuDriver`/`FuelGaugeDriver` (Adapter).
 - Компоненты ESP-IDF / managed components: `esp_wifi`, `esp_netif`, `nvs_flash`, `esp_event`, `esp_timer`, `freertos`, `esp_websocket_client`, `esp_http_client` (опц.), `esp_driver_i2s`, `esp_driver_i2c`, `esp_lcd_st77916` + `esp_lcd_touch_cst816s` (из BSP Waveshare), `esp_codec_dev` (ES7210/ES8311, из BSP), `lvgl` (версия из BSP Waveshare), `cJSON` (в IDF), `driver/gpio`, `esp_sleep`, `esp_pm`, `mdns` (опц.), `nvs_flash`, `sdmmc` (задел под TF), драйверы QMI8658A/BQ27220/PCF85063 (свои лёгкие или из SensorLib Waveshare — проверить лицензию/размер; рекомендовано свои минимальные драйверы по даташитам).
 - Основа проекта: скопировать/адаптировать BSP-компонент из Waveshare репозитория `github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B` (пример `06_mic_test` как база для I2S/ES7210, `factory`/esp_xiaozhi как пример LVGL/тача/питания) в `device_s3/firmware/components/bsp_ws185b` с фиксацией ревизии; не тянуть весь репозиторий примеров.
 - Структура проекта (создаётся при реализации):
@@ -43,13 +43,13 @@ device_s3/
     ├── main/ (app_main, задачи, конфиг, CLI)
     ├── components/
     │   ├── bsp_ws185b/        # BSP Waveshare (I2C, LCD, touch, backlight, SD, buttons, IMU/PMIC шины)
-    │   ├── puck_audio/        # ES7210+I2S захват 16k stereo, кольца PSRAM, кадры протокола
-    │   ├── puck_proto/        # JSON сообщения, заголовок кадра, валидация
-    │   ├── puck_net/          # Wi-Fi, WS-клиент, реконнект, буфер дозаливки, CLI-провижининг
-    │   ├── puck_power/        # конечный автомат питания, сон, WoM, кнопка/тач, батарея/заряд
-    │   ├── puck_ui/           # LVGL круглый UI: сектора mac/win, статусы, partial, battery/wifi
-    │   ├── puck_imu/          # QMI8658A драйвер + WoM/no-motion/tap
-    │   ├── puck_fuel/         # BQ27220 (заряд/напряжение/ток)
+    │   ├── puck_audio/        # C++: AudioPipeline (ES7210+I2S 16k stereo, кольца PSRAM, кадры)
+    │   ├── puck_proto/        # C++: AudioFrameCodec, MessageCodec (JSON, заголовок кадра)
+    │   ├── puck_net/          # C++: NetClient (State), Wi-Fi, WS, реконнект, буфер, CLI
+    │   ├── puck_power/        # C++: PowerController (State), сон, WoM, кнопка/тач, батарея
+    │   ├── puck_ui/           # C++: UiController (Observer) + LVGL круглый UI
+    │   ├── puck_imu/          # C++: ImuDriver (Adapter) QMI8658A + WoM/no-motion
+    │   ├── puck_fuel/         # C++: FuelGaugeDriver (Adapter) BQ27220
     │   └── puck_ble/          # (фаза 2) BLE управление/пробуждение
     └── tests/ (host-тесты протокола/FSM на ПК + on-device тесты)
 ```
@@ -77,4 +77,4 @@ device_s3/
 - `05-network-protocol.md` — Wi-Fi STA, WS-клиент `/ws/puck`, auth, hello, audio.begin/end, кадры, button/zone/battery, ping/pong, реконнект/backoff, буфер дозаливки, провижининг через USB-serial CLI, NVS, mDNS/IP, время.
 - `06-ble-control-wake.md` — опциональный BLE (фаза 2): сервис/характеристики, события пробуждения/кнопки/зоны, энергопотребление, ограничения (не аудио).
 - `07-ambient-future-hooks.md` — заделы под будущий хаб прослушки (Pi 5): режим `ambient`, непрерывный поток на Pi, TF-буферизация, триггеры — без реализации в MVP.
-- `08-contracts-tests-milestones.md` — C-контракты модулей, состояние/события, тесты, этапы, критерии приёмки.
+- `08-contracts-tests-milestones.md` — C++ классы/роли GoF и контракты модулей, состояние/события, тесты, этапы, критерии приёмки.

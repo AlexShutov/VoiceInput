@@ -52,7 +52,7 @@ impl StreamCapture {
 }
 pub enum CaptureError { NotFound, PermissionDenied, DeviceBusy, UnsupportedFormat, Backend(String), Resampler(String) }
 ```
-Поведение как у macOS-клиента (`mac-client/02` §3): `audio.begin` → кадры → `audio.end`; при ошибке старта — `error mic_unavailable`; при `capture.stop` во время активной записи на этом потоке — отложить остановку до `recording.finalized` (или таймаута 5 с), затем `audio.end`.
+Поведение как у macOS-клиента (`mac-client/02` §3): `audio.begin` → кадры → `audio.end`; при ошибке старта — `error mic_unavailable` (сервер по нему сразу снимает ожидание и берёт резервный источник, без таймаута 800 мс); при `capture.stop` во время активной записи на этом потоке — отложить остановку до `recording.finalized` (или таймаута 5 с), затем `audio.end`. **Клиентский resume потока после обрыва WS вне MVP**: при реконнекте активный поток завершается (`audio.end reason:"error"`) и стартует новый поток по новому триггеру/`capture.start`; серверный `source_lost` grace 10 с финализирует прерванный промпт `truncated` при необходимости.
 
 ## 4. Архивный буфер исходного качества и upload
 
