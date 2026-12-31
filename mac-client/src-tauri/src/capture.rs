@@ -155,6 +155,7 @@ struct OpenedStream {
     info: CaptureDeviceInfo,
     sample_rate: u32,
     channels: u16,
+    sample_format: String,
 }
 
 fn open_cpal_stream(
@@ -173,6 +174,7 @@ fn open_cpal_stream(
     let sample_rate = supported.sample_rate().0;
     let channels = supported.channels();
     let format = supported.sample_format();
+    let sample_format_name = format!("{format:?}");
     let config: cpal::StreamConfig = supported.into();
     let tx = chunk_tx;
     let counter = start_frame_counter;
@@ -215,6 +217,7 @@ fn open_cpal_stream(
         info,
         sample_rate,
         channels,
+        sample_format: sample_format_name,
     })
 }
 
@@ -442,8 +445,8 @@ impl CaptureEngine {
         logger::info(
             "capture.mic_open",
             format!(
-                "device={} rate={} channels={} format={:?}",
-                opened.info.name, rate, channels, opened.info.transport
+                "device={} rate={} channels={} format={} transport={}",
+                opened.info.name, rate, channels, opened.sample_format, opened.info.transport
             ),
         );
         let _ = self.out_tx.send(EngineEvent::MicOpened {
@@ -666,6 +669,19 @@ impl CaptureEngine {
                 );
             }
             ring.push_native(&chunk.samples_f32, frames);
+        }
+        if chunk.start_frame % u64::from(chunk.sample_rate) < frames {
+            let rms = (chunk.samples_f32.iter().map(|v| v * v).sum::<f32>()
+                / chunk.samples_f32.len().max(1) as f32)
+                .sqrt();
+            let peak = chunk
+                .samples_f32
+                .iter()
+                .fold(0.0f32, |acc, v| acc.max(v.abs()));
+            logger::debug(
+                "capture.raw_level",
+                format!("rms_db={:.1} peak={:.3}", 20.0 * (rms + 1e-9).log10(), peak),
+            );
         }
         let mono = downmix_to_mono(&chunk.samples_f32, chunk.channels);
         if let Some(idle) = self.idle_resampler.as_mut() {
