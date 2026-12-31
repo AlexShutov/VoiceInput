@@ -509,7 +509,7 @@
   "channels": 2, "sample_rate": 16000, "frame_ms": 20,
   "language": "ru", "pre_roll_ms": 1000 } }
 ```
-Если шайба спит (батарея, WoM), сервер не может её разбудить по Wi-Fi (см. `puck/03`); будит пользователь движением/кнопкой. На USB шайба может держать соединение и принимать `capture.start`. Правило политики питания: сервер шлёт `capture.start` шайбе только если `power_source=="usb"` или шайба сообщила `preferences.voice_commands=true` (hello/`preferences.set`); иначе шайба отвечает `error audio_unavailable {details.reason:"battery_policy"}` и сервер сразу использует локальный микрофон цели. При `muted=true` — `error muted`.
+Если шайба спит (батарея, WoM), сервер не может её разбудить по Wi-Fi (см. `device_s3/03`); будит пользователь движением/кнопкой. На USB шайба может держать соединение и принимать `capture.start`. Правило политики питания: сервер шлёт `capture.start` шайбе только если `power_source=="usb"` или шайба сообщила `preferences.voice_commands=true` (hello/`preferences.set`); иначе шайба отвечает `error audio_unavailable {details.reason:"battery_policy"}` и сервер сразу использует локальный микрофон цели. При `muted=true` — `error muted`.
 
 `capture.stop {stream_id, reason}` — шайба заканчивает поток (`audio.end`) и может уснуть по своей политике.
 

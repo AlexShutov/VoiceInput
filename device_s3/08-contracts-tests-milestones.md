@@ -80,7 +80,7 @@ typedef enum {
 
 ## 4. Критерии приёмки MVP шайбы
 
-- [ ] Проект собирается и прошивается через ESP-IDF 5.5.4 / Espressif IDE; `sdkconfig.defaults`/разметка зафиксированы; документация сборки/прошивки/провижининга в `puck/firmware/README.md`.
+- [ ] Проект собирается и прошивается через ESP-IDF 5.5.4 / Espressif IDE; `sdkconfig.defaults`/разметка зафиксированы; документация сборки/прошивки/провижининга в `device_s3/firmware/README.md`.
 - [ ] Аудио 16 кГц stereo PCM16 (MIC1/MIC2) идёт по WS кадрами 20 мс с корректным заголовком; уровень/порядок каналов проверены; без lossy-сжатия.
 - [ ] `hello`/`hello_ok` с токеном; `capture.start` (commands) → непрерывный поток; `capture.stop` → `audio.end`; button-поток (activation:"button") с pre-roll; `audio.end` по отпусканию; сервер (настоящий или эмулятор) принимает поток без ошибок.
 - [ ] Кнопка из deep sleep: пробуждение, экран on, немедленный локальный захват, Wi-Fi/Win/WS догоняет, буфер досылает промпт целиком (без потери начала фразы) при задержке подключения до 10 с.
@@ -94,7 +94,7 @@ typedef enum {
 
 ## 5. Этапы разработки прошивки (ориентировочно)
 
-**P0. Среда и сборка (0.5–1 день)**: установить Espressif IDE / VS Code + ESP-IDF 5.5.4, собрать пример Waveshare `06_mic_test`, прошить, увидеть логи; создать проект `puck/firmware` с BSP-компонентом и sdkconfig; зафиксировать UPSTREAM/revision; проверить чип/PSRAM/flash. Milestone: наш пустой проект собирается/шьётся/логирует, `esptool flash_id` ок.
+**P0. Среда и сборка (0.5–1 день)**: установить Espressif IDE / VS Code + ESP-IDF 5.5.4, собрать пример Waveshare `06_mic_test`, прошить, увидеть логи; создать проект `device_s3/firmware` с BSP-компонентом и sdkconfig; зафиксировать UPSTREAM/revision; проверить чип/PSRAM/flash. Milestone: наш пустой проект собирается/шьётся/логирует, `esptool flash_id` ок.
 
 **P1. Bring-up платы (1–2 дня)**: mic test (stereo 16k в PSRAM), LCD/подсветка/тач, QMI8658 (данные + INT пин), кнопки (GPIO/wake), BQ27220. Milestone: все периферийные модули отвечают, таблица PINMAP.md заполнена по BSP/схеме.
 

@@ -18,10 +18,10 @@
 ## 2. Роль прошивки в системе и протокол
 
 - Источник аудио для сервера: stereo 16 кГц PCM16 (L=MIC1, R=MIC2), кадры 20 мс с 20-байтным заголовком протокола (`protocol/02`), сырой PCM по WS без сжатия (512 кбит/с на LAN).
-- Управление сессиями по протоколу `protocol/03`: `hello/hello_ok`, `capture.start/capture.stop`, `audio.begin/audio.end`, `button.down/up`, `zone.set`, `mute.set`, `battery`, `ping/pong`, приём `state/preview/text/zone.updated/config/error`.
-- Зона шайбы (`mac`/`win`) выбирается тапом по сектору круглого экрана; сохраняется в NVS; отправляется `zone.set`; сервер ставит pin на клиент зоны и шлёт `zone.updated`.
+- Управление сессиями по протоколу `protocol/03`: `hello/hello_ok`, `capture.start/capture.stop`, `audio.begin/audio.end`, `button {action:"tap"|"down"|"up"}`, `zone.set`, `mute.set`, `set_language`, `preferences.set`, `cancel`, `battery`, `ping/pong`, приём `state/preview/text/zone.updated/config/error`.
+- Зона шайбы (`mac`/`win`) выбирается тапом по сектору круглого экрана; сохраняется в NVS; отправляется `zone.set`; сервер ставит pin на клиент зоны и шлёт `zone.updated`. Кнопка шайбы pin не ставит: цель промпта от кнопки — её зона (one-shot).
 - Экран загорается при поднятии со стола (WoM), нажатии кнопки/таче и (в режиме голосового прослушивания) при начале речи; гаснет по таймауту/бездействию/положению на стол.
-- Сон: глубокий сон по умолчанию на батарее, пробуждение от кнопки/тача/WoM (QMI8658); при пробуждении кнопкой запись стартует сразу и первые слова буферизуются в PSRAM до поднятия Wi-Fi, затем досылаются — потери начала фразы нет.
+- Сон: глубокий сон по умолчанию на батарее, пробуждение от кнопки/тача/WoM (QMI8658); при пробуждении кнопкой запись стартует сразу и первые слова буферизуются в PSRAM до поднятия Wi-Fi, затем досылаются — потери начала фразы нет. Возобновление после обрыва — `audio.begin` с `resume_of_stream_id`, таймлайн продолжается (сервер ждёт до 90 с). На батарее шайба отклоняет `capture.start` (`audio_unavailable`), если непрерывное прослушивание не разрешено её политикой (`voice_listen_on_battery`).
 - BLE (опционально, фаза 2): быстрый канал управления/пробуждения (зона, кнопка, пробуждение), **не аудио** (ESP32-S3 без LE Audio; сырой PCM по BLE на пределе).
 - В MVP нет: лучеформирования на устройстве (делает сервер), AEC/esp-sr AFE (задел), динамика/звуковых подсказок (задел), ambient-режима (задел), Wi-Fi provisioning через приложение (MVP — USB-serial CLI/NVS).
 - Отдельная прошивка не зависит от кода сервера/клиентов, кроме протокола и крейта `voiceinput-protocol` как эталонной спеки; на C — своя реализация сообщений (cJSON).
@@ -29,14 +29,14 @@
 ## 3. Технологический стек и среда разработки
 
 - **ESP-IDF v5.5.4** (именно эта версия в README примеров Waveshare для этой платы; проверить совместимость BSP-компонента).
-- Среда: **VS Code + расширение «Espressif IDF»** (или отдельный Espressif-IDE) с установленным ESP-IDF v5.5.4 и инструментами для `esp32s3`; альтернатива — только CLI (`idf.py`). Пользователь просил «скачать и настроить esp studio» — в плане шаги установки в `puck/01-hardware-bringup-toolchain.md`.
+- Среда: **VS Code + расширение «Espressif IDF»** (или отдельный Espressif-IDE) с установленным ESP-IDF v5.5.4 и инструментами для `esp32s3`; альтернатива — только CLI (`idf.py`). Пользователь просил «скачать и настроить esp studio» — в плане шаги установки в `device_s3/01-hardware-bringup-toolchain.md`.
 - Язык: **C (C11)** (совместимо с C++ BSP Waveshare; при желании обёртки на C++ — BSP примеры на C++; наш код модулей — C, вызовы BSP из C++ обёртки или напрямую через функции). C++17 допустим для UI-модулей, если удобнее с LVGL (LVGL — C библиотека, вызывается из C).
 - Компоненты ESP-IDF / managed components: `esp_wifi`, `esp_netif`, `nvs_flash`, `esp_event`, `esp_timer`, `freertos`, `esp_websocket_client`, `esp_http_client` (опц.), `esp_driver_i2s`, `esp_driver_i2c`, `esp_lcd_st77916` + `esp_lcd_touch_cst816s` (из BSP Waveshare), `esp_codec_dev` (ES7210/ES8311, из BSP), `lvgl` (версия из BSP Waveshare), `cJSON` (в IDF), `driver/gpio`, `esp_sleep`, `esp_pm`, `mdns` (опц.), `nvs_flash`, `sdmmc` (задел под TF), драйверы QMI8658A/BQ27220/PCF85063 (свои лёгкие или из SensorLib Waveshare — проверить лицензию/размер; рекомендовано свои минимальные драйверы по даташитам).
-- Основа проекта: скопировать/адаптировать BSP-компонент из Waveshare репозитория `github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B` (пример `06_mic_test` как база для I2S/ES7210, `factory`/esp_xiaozhi как пример LVGL/тача/питания) в `puck/firmware/components/bsp_ws185b` с фиксацией ревизии; не тянуть весь репозиторий примеров.
+- Основа проекта: скопировать/адаптировать BSP-компонент из Waveshare репозитория `github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B` (пример `06_mic_test` как база для I2S/ES7210, `factory`/esp_xiaozhi как пример LVGL/тача/питания) в `device_s3/firmware/components/bsp_ws185b` с фиксацией ревизии; не тянуть весь репозиторий примеров.
 - Структура проекта (создаётся при реализации):
 
 ```
-puck/
+device_s3/
 ├── PLAN.md, 01..08 (этот план)
 └── firmware/
     ├── CMakeLists.txt, sdkconfig.defaults, partitions.csv
