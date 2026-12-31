@@ -80,6 +80,10 @@ pub async fn build_app_with(
             "recovered interrupted prompts/deliveries on startup"
         );
     }
+    let migrated = crate::archive::userdir::migrate_legacy_layout(&paths, &db);
+    if migrated > 0 {
+        tracing::info!(migrated, "legacy prompt audio migrated to Documents layout");
+    }
     let archive = Arc::new(ArchiveManager::new(cfg.clone(), paths.clone(), db.clone()));
     let (engine, engine_join) = start_engine(
         cfg.clone(),

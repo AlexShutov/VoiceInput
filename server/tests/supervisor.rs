@@ -33,7 +33,7 @@ async fn supervisor_adopts_running_mlx_server_and_reports_status() {
         data_dir: tmp.path().to_path_buf(),
         models_dir: tmp.path().join("models"),
         audio_dir: tmp.path().join("audio"),
-        prompts_dir: tmp.path().join("audio/prompts"),
+        prompts_dir: tmp.path().join("Documents/voice/input"),
         tmp_dir: tmp.path().join("audio/tmp"),
         db_path: tmp.path().join("db.sqlite3"),
         log_dir: tmp.path().join("logs"),

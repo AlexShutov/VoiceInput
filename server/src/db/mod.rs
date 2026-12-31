@@ -191,6 +191,15 @@ pub struct AudioCandidate {
     pub asr_audio_path: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct PromptAssetMigration {
+    pub id: String,
+    pub started_at_ms: u64,
+    pub archive_path: Option<String>,
+    pub asr_audio_path: Option<String>,
+    pub transcript_text: Option<String>,
+}
+
 impl Db {
     pub fn open(path: &Path) -> DbResult<Self> {
         if let Some(parent) = path.parent() {
@@ -1044,6 +1053,42 @@ impl Db {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    pub fn prompts_for_asset_migration(&self) -> DbResult<Vec<PromptAssetMigration>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT p.id, p.started_at_ms, p.archive_path, p.asr_audio_path, t.text
+             FROM prompts p LEFT JOIN transcripts t ON t.prompt_id = p.id
+             WHERE p.archive_path IS NOT NULL OR p.asr_audio_path IS NOT NULL
+             ORDER BY p.started_at_ms ASC, p.seq ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PromptAssetMigration {
+                    id: r.get(0)?,
+                    started_at_ms: r.get::<_, i64>(1)? as u64,
+                    archive_path: r.get(2)?,
+                    asr_audio_path: r.get(3)?,
+                    transcript_text: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn relocate_asset_paths(
+        &self,
+        id: &str,
+        archive_path: Option<&str>,
+        asr_audio_path: Option<&str>,
+    ) -> DbResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE prompts SET archive_path=?2, asr_audio_path=?3 WHERE id=?1",
+            params![id, archive_path, asr_audio_path],
+        )?;
+        Ok(())
     }
 
     pub fn clear_audio_fields(&self, id: &str, now: u64) -> DbResult<()> {

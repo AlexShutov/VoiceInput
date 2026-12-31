@@ -56,11 +56,18 @@ pub async fn finalize_task(
     // Archive (FLAC + asr_mono.wav) in blocking pool.
     let archive_clone = archive.clone();
     let prompt_id = meta.prompt_id.clone();
+    let started_at_ms = meta.started_at_ms;
     let mono = slice.mono.clone();
     let stereo = slice.stereo.clone();
     let keep_asr = cfg.storage.keep_asr_audio;
     let archive_res = tokio::task::spawn_blocking(move || {
-        archive_clone.write_stream_archive(&prompt_id, &mono, stereo.as_deref(), keep_asr)
+        archive_clone.write_stream_archive(
+            &prompt_id,
+            started_at_ms,
+            &mono,
+            stereo.as_deref(),
+            keep_asr,
+        )
     })
     .await
     .unwrap_or_else(|e| Err(ArchiveError::Storage(format!("archive task join: {e}"))));
@@ -312,6 +319,26 @@ pub async fn finalize_task(
     };
     if let Err(e) = db.finalize_prompt(&finalize_write) {
         tracing::error!(prompt_id = %meta.prompt_id, error = %e, "db finalize failed");
+    }
+    let daily_text = if status == PromptStatus::Ready {
+        Some(text.clone())
+    } else {
+        None
+    };
+    let daily_error = error.as_ref().map(|e| e.code.clone());
+    let archive_for_log = archive.clone();
+    let daily_started = meta.started_at_ms;
+    if let Err(e) = tokio::task::spawn_blocking(move || {
+        archive_for_log.append_daily_transcript(
+            daily_started,
+            daily_text.as_deref(),
+            daily_error.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|e| Err(ArchiveError::Storage(format!("daily log join: {e}"))))
+    {
+        tracing::warn!(prompt_id = %meta.prompt_id, error = %e, "daily transcript write failed");
     }
     let outcome = FinalizeOutcome {
         status,

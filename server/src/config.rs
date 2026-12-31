@@ -668,6 +668,16 @@ pub struct ResolvedPaths {
 }
 
 impl Config {
+    fn user_home_dir() -> PathBuf {
+        if let Ok(v) = std::env::var("VOICEINPUT_HOME")
+            && !v.trim().is_empty()
+        {
+            return PathBuf::from(v);
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(home)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.server.port == 0 {
             return Err(anyhow!("server.port must be > 0"));
@@ -731,11 +741,19 @@ impl Config {
         {
             return PathBuf::from(v);
         }
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home)
-            .join("Library")
+        let home = Self::user_home_dir();
+        home.join("Library")
             .join("Application Support")
             .join("VoiceInputServer")
+    }
+
+    /// User-facing root for prompt audio and daily transcripts when
+    /// `[storage].prompts_dir` is empty: `~/Documents/voice/input`.
+    pub fn default_user_prompts_dir() -> PathBuf {
+        Self::user_home_dir()
+            .join("Documents")
+            .join("voice")
+            .join("input")
     }
 
     pub fn resolve_paths(&self, config_path: &Path) -> ResolvedPaths {
@@ -755,7 +773,7 @@ impl Config {
             PathBuf::from(&self.paths.audio_dir)
         };
         let prompts_dir = if self.storage.prompts_dir.trim().is_empty() {
-            audio_dir.join("prompts")
+            Self::default_user_prompts_dir()
         } else {
             PathBuf::from(&self.storage.prompts_dir)
         };

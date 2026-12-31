@@ -210,6 +210,36 @@ async fn commands_client_full_flow_and_http() {
             .any(|a| a["role"] == json!("asr_mono") && a["codec"] == json!("wav"))
     );
 
+    // User-facing layout: Documents/voice/input/YYYY-MM-DD contains prompt audio and
+    // a daily transcriptions.txt with a timestamped paragraph.
+    let prompt_started = prompt["started_at_ms"].as_u64().unwrap();
+    let day_flac = voice_input_server::archive::userdir::archive_path(
+        &server.paths,
+        prompt_started,
+        &prompt_id,
+        "flac",
+    );
+    let day_asr =
+        voice_input_server::archive::userdir::asr_path(&server.paths, prompt_started, &prompt_id);
+    assert!(day_flac.starts_with(&server.paths.prompts_dir));
+    assert!(day_flac.exists(), "missing {}", day_flac.display());
+    assert!(day_asr.exists(), "missing {}", day_asr.display());
+    assert!(
+        day_flac
+            .to_string_lossy()
+            .contains("Documents/voice/input/")
+    );
+    let daily = std::fs::read_to_string(voice_input_server::archive::userdir::daily_text_path(
+        &server.paths,
+        prompt_started,
+    ))
+    .unwrap();
+    let (_, _, stamp) = voice_input_server::util::local_date_time_parts(prompt_started);
+    assert!(
+        daily.contains(&format!("[{stamp}] Открой файл\n\n")),
+        "daily={daily}"
+    );
+
     // Audio range request.
     let client = reqwest::Client::new();
     let audio_url = format!("{}/api/v1/prompts/{prompt_id}/audio", server.base);
