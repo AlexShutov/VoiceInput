@@ -462,6 +462,31 @@ pub fn clean_final_words(
         let new_len = ws.len() - matched_len;
         ws.truncate(new_len);
     }
+    // In commands mode strip full activation/stop phrases wherever the ASR produced them
+    // (after a missed stop/pause commands can appear at the start or in the middle of the
+    // trimmed audio slice). Hotkey/button prompts (spans None) keep such words untouched.
+    if start_span.is_some() || stop_span.is_some() {
+        for _ in 0..8 {
+            let mut found: Option<(usize, usize)> = None;
+            for phrase in start_toks.iter().chain(stop_toks.iter()) {
+                if phrase.len() <= ws.len() {
+                    for start_at in 0..=ws.len() - phrase.len() {
+                        if phrase_matches_at(&ws, start_at, phrase, fuzzy, &norm) {
+                            found = Some((start_at, phrase.len()));
+                            break;
+                        }
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            let Some((start_at, len)) = found else {
+                break;
+            };
+            ws.drain(start_at..start_at + len);
+        }
+    }
     // Approximate live timestamps can leave a prefix or suffix of a command phrase at the
     // trimmed boundary (e.g. "конец", "промпта" or truncated "конец про"). Strip those
     // partial leaks too; only when the command span is present so auto-stop prompts keep
@@ -619,6 +644,33 @@ mod tests {
         let words = vec![w("Это"), w("конец")];
         let (text, _) = clean_final_words("Это конец", &words, &None, &None, &starts, &stops, 1);
         assert_eq!(text, "Это конец");
+    }
+
+    #[test]
+    fn clean_final_strips_command_phrases_anywhere() {
+        let starts = vec!["начала промпта".to_string(), "начало промпта".to_string()];
+        let stops = vec!["конец промпта".to_string()];
+        let words = vec![
+            w("Конец"),
+            w("промпта"),
+            w("начала"),
+            w("промпта"),
+            w("1,"),
+            w("2,"),
+            w("3,"),
+            w("тест,"),
+            w("тест."),
+        ];
+        let (text, _) = clean_final_words(
+            "Конец промпта начала промпта 1, 2, 3, тест, тест.",
+            &words,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "1, 2, 3, тест, тест.");
     }
 
     #[test]

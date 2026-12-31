@@ -17,6 +17,7 @@
 | клиент macOS: Tauri 2, Dock/menu bar, CoreAudio, TCC, хоткеи, вставка | `voiceinput-mac-client` | `знания/mac-клиент.md` |
 | клиент Windows: Tauri 2, трей, WASAPI, UIPI, хоткеи, вставка | `voiceinput-windows-client` | `знания/windows-клиент.md` |
 | шайба ESP32-S3: ESP-IDF, ES7210/I2S, PSRAM, LVGL, питание/WoM, Wi-Fi WS, BLE | `voiceinput-puck` | `знания/шайба.md`; эталоны/правила — `device_s3/АНАЛИЗ_ПРИМЕРОВ.md`, `device_s3/ЗОЛОТАЯ_ФИЧА.md` |
+| тестирование голосовой логики, регрессии на реальной истории, replay-скрипт | `voiceinput-testing` | `знания/тестирование.md` |
 | git, ветки, коммиты, методология агента, память сессий | — | `знания/методология.md` |
 
 Если тема смешанная — прочитай нужные файлы и `grep` по `знания/` и `ПАМЯТЬ_СЕССИИ.md` по ключевым словам.
