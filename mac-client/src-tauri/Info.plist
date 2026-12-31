@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>VoiceInput записывает голос с микрофона для локальной транскрибации промптов</string>
+  <key>LSUIElement</key>
+  <false/>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>CFBundleDisplayName</key>
+  <string>VoiceInput</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>VoiceInput активирует предыдущее приложение после клика по иконке в Dock</string>
+</dict>
+</plist>

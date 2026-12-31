@@ -2,7 +2,7 @@
 
 Монорепозиторий проекта: общий протокол, сервер распознавания речи на MacBook, клиенты macOS и Windows, прошивка микрофона-шайбы на ESP32-S3, база знаний для агентов и планы реализации.
 
-Статус: **только план, код ещё не писался** (2026-12-31).
+Статус на 2026-12-31: **реализованы и проверены MVP протокол + сервер (`voice-input-server`, LaunchAgent, MLX/TinyASR) + macOS-клиент (`VoiceInput.app`)**; шайба `device_s3` и Windows-клиент — позже. Детали — `HANDOFF.md`, `знания/*.md`, `server/BENCH.md`.
 
 ## Что в репозитории
 
@@ -17,7 +17,7 @@
 
 ## Ключевые решения
 
-- Распознавание речи: Telegram TinyASR (`en-ru-uk`, Apache-2.0), CPU-only.
+- Распознавание речи: Telegram TinyASR (`TelegramMessenger/TinyASR`, пак `en-ru-uk`, Apache-2.0) через локальный `mlx-audio.server` на `127.0.0.1:8731` (решение D17, закреплённая ревизия/SHA-256 — `server/BENCH.md`); язык голоса в MVP всегда `ru` (D21).
 - Хаб — MacBook Pro 14″ M1 Pro (16 ГБ RAM), не Mac Studio; порт протокола 8720, Bearer-токены по ролям (`puck`, `client`, `hermes`), без TLS в MVP (домашняя LAN).
 - Никакого lossy-сжатия в тракте диктовки: сырой PCM16 по LAN; архив — FLAC lossless + SQLite WAL/FTS5.
 - «Хаб прослушки» на Pi 5 — вне MVP, только совместимые точки расширения.

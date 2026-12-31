@@ -1,0 +1,156 @@
+# VoiceInput server config example (servers default values; tokens are generated on first serve run)
+version = 1
+
+[server]
+bind = "0.0.0.0"
+lan_policy = "always"
+port = 8720
+instance_name = "voiceinput"
+mdns_enabled = true
+health_public = false
+
+[auth]
+puck_token = "REPLACE_ME"
+client_token = "REPLACE_ME"
+hermes_token = "REPLACE_ME"
+
+[paths]
+data_dir = ""
+models_dir = ""
+audio_dir = ""
+db_path = ""
+log_dir = ""
+
+[asr]
+engine = "mlx_audio"
+mlx_base_url = "http://127.0.0.1:8731"
+mlx_model = "TelegramMessenger/TinyASR"
+mlx_pack = "en-ru-uk"
+mlx_pinned_revision = "pinned"
+mlx_final_beam = 4
+mlx_stream_greedy = true
+mlx_request_timeout_ms = 120000
+mlx_health_interval_ms = 2000
+mlx_restart_backoff_ms = 1000
+mlx_max_restarts_per_10min = 10
+mlx_warmup_on_start = true
+default_language = "ru"
+allowed_languages = ["ru"]
+max_pending_jobs = 16
+model = "en-ru-uk"
+model_revision = "pinned"
+threads = 2
+stream_beam = 0
+final_beam = 4
+low_cpu_streaming = true
+max_live_sessions = 2
+session_rotate_ms = 480000
+silence_rotate_ms = 120000
+
+[asr.bias]
+keywords = []
+score = 1.5
+
+[audio]
+sample_rate = 16000
+frame_ms = 20
+channels_clients = 1
+channels_puck = 2
+max_frame_bytes = 4096
+max_queued_audio_ms = 3000
+max_stream_gap_ms = 2000
+puck_mic_order = "left_mic1_right_mic2"
+
+[beamform]
+enabled = true
+mode = "select_mic1"
+delay_samples_mic1_to_mic2 = 0.0
+max_abs_delay_samples = 8.0
+calibration = "manual"
+
+[dictation]
+max_prompt_ms = 300000
+pre_roll_ms_clients = 250
+pre_roll_ms_puck = 1000
+start_guard_ms = 50
+end_guard_ms = 30
+min_prompt_ms = 150
+commands = [
+    "начало промпта",
+    "начало промта",
+    "начало промт",
+    "начало промпт",
+]
+stop_commands = [
+    "конец промпта",
+    "конец промта",
+    "конец промт",
+    "конец промпт",
+]
+command_fuzzy_max_distance = 1
+command_match_window_tokens = 4
+listen_when_no_puck_commands_enabled = false
+button_mode = "toggle"
+button_long_press_ms = 2000
+auto_stop_on_silence_ms = 30000
+auto_stop_on_max = true
+source_lost_grace_ms_puck = 90000
+source_lost_grace_ms_client = 10000
+max_background_finalizations = 2
+preview_enabled = true
+silence_peak_dbfs = -55.0
+tail_grace_ms = 150
+
+[routing]
+default_zone = "mac"
+auto_enabled_default = true
+activity_heartbeat_timeout_ms = 5000
+switch_hysteresis_ms = 800
+current_idle_before_switch_ms = 2000
+debounce_ms = 500
+activity_fresh_ms = 5000
+lock_target_on_recording = true
+trigger_target_one_shot = true
+puck_zone_default = "mac"
+prefer_puck_for_matching_zone = true
+
+[storage]
+prompts_dir = ""
+keep_asr_audio = true
+archive_audio_retention_days = 0
+text_retention_days = 0
+max_archive_bytes = 536870912
+max_archive_duration_ms = 3600000
+archive_mismatch_tolerance = 0.2
+min_free_disk_mb = 2048
+flac_compression_level = 5
+vacuum_on_start = false
+fts_prefix = true
+
+[power]
+keep_awake_on_ac = true
+keep_awake_while_recording = true
+assertion_reason = "VoiceInput hub"
+
+[logging]
+level = "info"
+file_enabled = true
+max_files = 14
+log_transcripts = false
+
+[http]
+max_json_body_bytes = 1048576
+max_upload_bytes = 536870912
+request_timeout_ms = 30000
+rate_limit_search_per_min = 120
+
+[protocol]
+version = 1
+max_json_message_bytes = 16384
+hello_timeout_ms = 2000
+ping_interval_ms = 15000
+client_idle_timeout_ms = 10000
+puck_idle_timeout_ms = 60000
+
+[future]
+ambient_enabled = false
