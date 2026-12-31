@@ -15,7 +15,7 @@
 - Клиенты: отдельная программа для macOS (этот MacBook) и отдельная программа для Windows 10/11 ПК.
 - Микрофон-шайба: **Waveshare ESP32-S3-Touch-LCD-1.85B** (ESP32-S3R8, 8 МБ PSRAM, 16 МБ Flash, 2 аналоговых MEMS через ES7210, ES8311+NS4150B на динамик, круглый тач-экран 360×360 ST77916+CST816S, QMI8658A IMU, RTC PCF85063, fuel gauge BQ27220, TF-слот, батарея ~500 мА·ч, USB-C, Wi-Fi 2.4 ГГц + BLE 5.0).
 - Сервер и клиентские программы — **отдельные программы**. Сервер всегда автозапускается при входе в систему (LaunchAgent). Клиент macOS и клиент Windows — отдельные приложения со своими папками.
-- «Хаб прослушки» (несколько комнатных ESP + Pi 5, непрерывная запись всего голоса и ленивое офлайн-распознавание) — **вне MVP**, проектируем только совместимые точки расширения (см. `puck/07-ambient-future-hooks.md` и API архива).
+- «Хаб прослушки» (несколько комнатных ESP + Pi 5, непрерывная запись всего голоса и ленивое офлайн-распознавание) — **вне MVP**, проектируем только совместимые точки расширения (см. `device_s3/07-ambient-future-hooks.md` и API архива).
 
 ---
 
@@ -43,7 +43,7 @@
 | Сервер (хаб) | `server/` | `voice-input-server` (Rust, LaunchAgent) | Приём аудио от шайбы и клиентов, TinyASR (live+второй проход), команды, роутинг, архив, API для Hermes |
 | Клиент macOS | `mac-client/` | `VoiceInput.app` (Tauri 2, Rust+TS) | Иконка в Dock/menu bar, выбор цели, захват встроенного микрофона, активность ввода, вставка текста, загрузка архива |
 | Клиент Windows | `windows-client/` | `VoiceInput.exe` (Tauri 2, Rust+TS) | Трей-иконка, выбор цели, захват микрофона через WASAPI, активность ввода, вставка текста, загрузка архива |
-| Прошивка шайбы | `puck/` | ESP-IDF проект под ESP32-S3 | Аудио 16 кГц stereo, круглый UI с секторами mac/win, кнопка/тач/сенсор движения, сон и пробуждение, Wi-Fi WS протокол, опционально BLE управление |
+| Прошивка шайбы | `device_s3/` | ESP-IDF проект под ESP32-S3 | Аудио 16 кГц stereo, круглый UI с секторами mac/win, кнопка/тач/сенсор движения, сон и пробуждение, Wi-Fi WS протокол, опционально BLE управление |
 
 Карта файлов плана (33 файла, структура повторена в папке `план glm/`):
 
@@ -72,15 +72,15 @@ windows-client/01-app-ui-tray.md           Tauri 2, трей, выбор цел�
 windows-client/02-wasapi-capture.md        WASAPI/cpal захват, ресемпл, архивный захват
 windows-client/03-activity-hotkeys-injection.md GetLastInputInfo, хоткеи, SendInput/буфер, UIPI
 windows-client/04-contracts-tests.md       контракты Rust, тесты, приёмка
-puck/PLAN.md                               обзор прошивки и среды ESP-IDF
-puck/01-hardware-bringup-toolchain.md      установка ESP-IDF/Espressif IDE, пины, BSP, bring-up
-puck/02-audio-pipeline.md                  ES7210/I2S stereo 16 кГц, кольца PSRAM, лучеформирование
-puck/03-power-sleep-wake.md                состояния питания, QMI8658 WoM, кнопка/тач, сон, заряд
-puck/04-ui-touch-zones.md                  LVGL круглый UI: сектора mac/win, статусы, таймауты экрана
-puck/05-network-protocol.md                Wi-Fi, WS-клиент, кадры, реконнект, провижининг, NVS
-puck/06-ble-control-wake.md                BLE только управление/пробуждение (не аудио)
-puck/07-ambient-future-hooks.md            заделы под будущий хаб прослушки (без реализации)
-puck/08-contracts-tests-milestones.md      C-контракты модулей, тесты, этапы, приёмка
+device_s3/PLAN.md                               обзор прошивки и среды ESP-IDF
+device_s3/01-hardware-bringup-toolchain.md      установка ESP-IDF/Espressif IDE, пины, BSP, bring-up
+device_s3/02-audio-pipeline.md                  ES7210/I2S stereo 16 кГц, кольца PSRAM, лучеформирование
+device_s3/03-power-sleep-wake.md                состояния питания, QMI8658 WoM, кнопка/тач, сон, заряд
+device_s3/04-ui-touch-zones.md                  LVGL круглый UI: сектора mac/win, статусы, таймауты экрана
+device_s3/05-network-protocol.md                Wi-Fi, WS-клиент, кадры, реконнект, провижининг, NVS
+device_s3/06-ble-control-wake.md                BLE только управление/пробуждение (не аудио)
+device_s3/07-ambient-future-hooks.md            заделы под будущий хаб прослушки (без реализации)
+device_s3/08-contracts-tests-milestones.md      C-контракты модулей, тесты, этапы, приёмка
 ```
 
 ---
@@ -187,7 +187,7 @@ puck/08-contracts-tests-milestones.md      C-контракты модулей, 
 9. **Безопасность**: токены в URL/логах; WS без TLS в LAN; предусмотреть отдельные токены по ролям и redaction.
 10. **Совместимость версий**: TinyASR обновляется часто (сейчас v10 API менял мультиязычные сессии); зафиксировать ревизию/модели с SHA-256 и абстрагировать движок трейтом.
 11. **Фокус при клике по Dock (mac-клиент)**: клик активирует приложение-клиент и уводит фокус от поля ввода — последующая вставка Cmd+V ушла бы в клиент. Обработчик Reopen возвращает фокус прежнему приложению, HUD/тост не активируются (mac-client/01 §2).
-12. **Wake-capable пины шайбы**: WoM-пробуждение работает только если INT QMI8658 (и INT тача/кнопка) лежат на пинах с пробуждением из deep sleep; проверяется на раннем этапе bring-up (puck/08), fallback — light sleep/кнопка.
+12. **Wake-capable пины шайбы**: WoM-пробуждение работает только если INT QMI8658 (и INT тача/кнопка) лежат на пинах с пробуждением из deep sleep; проверяется на раннем этапе bring-up (device_s3/08), fallback — light sleep/кнопка.
 
 ---
 
@@ -218,7 +218,7 @@ puck/08-contracts-tests-milestones.md      C-контракты модулей, 
 
 1. Сначала прочитать этот файл целиком.
 2. Затем `protocol/*` — проверить транспорт, кадры, сообщения и API на полноту/непротиворечивость.
-3. Затем каждый компонент: `server/`, `mac-client/`, `windows-client/`, `puck/`.
+3. Затем каждый компонент: `server/`, `mac-client/`, `windows-client/`, `device_s3/`.
 4. Сверить инварианты между файлами: единые имена типов сообщений, порт, формат кадров, ID, семантика зон (`mac`/`win`), приоритет источников, поведение при реконнекте, формат архива, коды ошибок.
 5. Открытые вопросы (§9) и риски (§8) — что нужно решить до старта кода.
 
@@ -244,4 +244,4 @@ puck/08-contracts-tests-milestones.md      C-контракты модулей, 
 - `server/06-tests-milestones.md` — критерии приёмки (grace, пустая запись, восстановление, FTS словоформы, one-shot, запись во время processing, upload только ready, tap/hold).
 - `mac-client/PLAN.md`, `01`–`04` — Dock-клик и фокус (реактивация прежнего приложения, некей-HUD, проверка frontmost), `keep_mic_warm=true`, обработка отключения event tap, отмена ⌥-комбинаций, карта сэмплов архива, `preferences.voice_commands`/`preferences.set`, стабильная подпись, активность только по HID.
 - `windows-client/PLAN.md`, `01`–`04` — `show_menu_on_left_click(false)` без двойного клика, retry `OpenClipboard`, проверка модификаторов перед SendInput, hook и elevated-окна, сбой `GetLastInputInfo` и `LLMHF_INJECTED`, WebView2, error-callback cpal, `keep_mic_warm=true`.
-- `puck/PLAN.md`, `01`–`05`, `08` — `stream_resume`, политика батареи для `capture.start`, wake-пины проверяются в P0/P1, `int64_t server_time_ms`, явная LE-сериализация заголовка, причины `button_released`/`muted`, таймаут APP_PROCESSING 20 с, `sleep_buffer_timeout_ms` в cfg и ошибка «промпт не сохранён», hello (`language`, `power_source`, `preferences`), кнопка tap/down/up.
+- `device_s3/PLAN.md`, `01`–`05`, `08` — `stream_resume`, политика батареи для `capture.start`, wake-пины проверяются в P0/P1, `int64_t server_time_ms`, явная LE-сериализация заголовка, причины `button_released`/`muted`, таймаут APP_PROCESSING 20 с, `sleep_buffer_timeout_ms` в cfg и ошибка «промпт не сохранён», hello (`language`, `power_source`, `preferences`), кнопка tap/down/up.

@@ -107,7 +107,7 @@ pub fn f32_to_s16le(pcm: &[f32]) -> Vec<i16>;
 - ES7210 захватывает MIC1 и MIC2 синхронно; I2S 16 кГц stereo PCM16 (как в примере Waveshare `06_mic_test`). Заголовок кадра: `channels=2`, payload interleaved `[L0, R0, L1, R1, …]`, где L=MIC1, R=MIC2. MIC3 (reference для AEC) в поток ASR в MVP не входит (резерв: расширение `channels=3/4` и флаг в будущем).
 - Шайба не делает лучеформирование в MVP (вариант по умолчанию): сервер сам делает моно-лучеформирование. Опция прошивки `beamform_on_device` может позже включить esp-sr AFE и слать моно как клиентский источник.
 - Pre-roll на шайбе: кольцо последних 1.0–2.0 с stereo в PSRAM; при нажатии кнопки/триггере pre-roll становится первыми кадрами потока (флаг `PRE_ROLL`).
-- При обрыве Wi-Fi после нажатия кнопки шайба продолжает писать в буфер до 60 с stereo (3.84 МБ PSRAM); после реконнекта досылает с `DISCONTINUITY`/`resume_of_stream_id`, продолжая `seq`/`first_sample` старого потока (см. `puck/05-network-protocol.md`).
+- При обрыве Wi-Fi после нажатия кнопки шайба продолжает писать в буфер до 60 с stereo (3.84 МБ PSRAM); после реконнекта досылает с `DISCONTINUITY`/`resume_of_stream_id`, продолжая `seq`/`first_sample` старого потока (см. `device_s3/05-network-protocol.md`).
 
 ### 4.3 Сервер: stereo → моно для TinyASR
 

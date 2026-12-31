@@ -29,14 +29,14 @@
 ## 3. Технологический стек и среда разработки
 
 - **ESP-IDF v5.5.4** (именно эта версия в README примеров Waveshare для этой платы; проверить совместимость BSP-компонента).
-- Среда: **VS Code + расширение «Espressif IDF»** (или отдельный Espressif-IDE) с установленным ESP-IDF v5.5.4 и инструментами для `esp32s3`; альтернатива — только CLI (`idf.py`). Пользователь просил «скачать и настроить esp studio» — в плане шаги установки в `puck/01-hardware-bringup-toolchain.md`.
+- Среда: **VS Code + расширение «Espressif IDF»** (или отдельный Espressif-IDE) с установленным ESP-IDF v5.5.4 и инструментами для `esp32s3`; альтернатива — только CLI (`idf.py`). Пользователь просил «скачать и настроить esp studio» — в плане шаги установки в `device_s3/01-hardware-bringup-toolchain.md`.
 - Язык: **C (C11)** (совместимо с C++ BSP Waveshare; при желании обёртки на C++ — BSP примеры на C++; наш код модулей — C, вызовы BSP из C++ обёртки или напрямую через функции). C++17 допустим для UI-модулей, если удобнее с LVGL (LVGL — C библиотека, вызывается из C).
 - Компоненты ESP-IDF / managed components: `esp_wifi`, `esp_netif`, `nvs_flash`, `esp_event`, `esp_timer`, `freertos`, `esp_websocket_client`, `esp_http_client` (опц.), `esp_driver_i2s`, `esp_driver_i2c`, `esp_lcd_st77916` + `esp_lcd_touch_cst816s` (из BSP Waveshare), `esp_codec_dev` (ES7210/ES8311, из BSP), `lvgl` (версия из BSP Waveshare), `cJSON` (в IDF), `driver/gpio`, `esp_sleep`, `esp_pm`, `mdns` (опц.), `nvs_flash`, `sdmmc` (задел под TF), драйверы QMI8658A/BQ27220/PCF85063 (свои лёгкие или из SensorLib Waveshare — проверить лицензию/размер; рекомендовано свои минимальные драйверы по даташитам).
-- Основа проекта: скопировать/адаптировать BSP-компонент из Waveshare репозитория `github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B` (пример `06_mic_test` как база для I2S/ES7210, `factory`/esp_xiaozhi как пример LVGL/тача/питания) в `puck/firmware/components/bsp_ws185b` с фиксацией ревизии; не тянуть весь репозиторий примеров.
+- Основа проекта: скопировать/адаптировать BSP-компонент из Waveshare репозитория `github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B` (пример `06_mic_test` как база для I2S/ES7210, `factory`/esp_xiaozhi как пример LVGL/тача/питания) в `device_s3/firmware/components/bsp_ws185b` с фиксацией ревизии; не тянуть весь репозиторий примеров.
 - Структура проекта (создаётся при реализации):
 
 ```
-puck/
+device_s3/
 ├── PLAN.md, 01..08 (этот план)
 └── firmware/
     ├── CMakeLists.txt, sdkconfig.defaults, partitions.csv

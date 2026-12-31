@@ -14,3 +14,6 @@ build/
 # Local secrets
 .env
 *.local
+
+# Локальные эталонные примеры (не коммитить)
+device_s3_samples/

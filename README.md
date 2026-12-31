@@ -12,7 +12,7 @@
   - `server/` — `voice-input-server` (Rust, LaunchAgent на MacBook M1 Pro): приём аудио, TinyASR live + второй проход, команды, роутинг клиентов, FLAC-архив, SQLite/FTS5, API для Hermes.
   - `mac-client/` — `VoiceInput.app` (Tauri 2, Rust+TS): Dock/menu bar, захват встроенного микрофона, активность ввода, хоткеи, вставка текста.
   - `windows-client/` — `VoiceInput.exe` (Tauri 2, Rust+TS): трей, WASAPI-захват, активность ввода, хоткеи, вставка текста.
-  - `puck/` — прошивка шайбы Waveshare ESP32-S3-Touch-LCD-1.85B (ESP-IDF): stereo 16 кГц PCM16 по Wi-Fi, круглый UI, питание/сон/WoM, BLE-управление.
+  - `device_s3/` — прошивка шайбы Waveshare ESP32-S3-Touch-LCD-1.85B (ESP-IDF): stereo 16 кГц PCM16 по Wi-Fi, круглый UI, питание/сон/WoM, BLE-управление.
 - **База знаний для агентов** — короткий указатель `AGENTS.md`, тематические файлы `знания/*.md`, проектные навыки `.kilo/skills/voiceinput-*`, архив хронологии `ПАМЯТЬ_СЕССИИ.md`, методология работы и git в `знания/методология.md`.
 
 ## Ключевые решения

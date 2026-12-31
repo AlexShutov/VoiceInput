@@ -18,12 +18,12 @@
 
 ## 2. Проект прошивки и базовый BSP
 
-- Создать `puck/firmware/` как ESP-IDF проект (`idf.py create-project` или скопировать структуру примера Waveshare).
-- Взять за основу BSP-компонент Waveshare из `github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B` (пример `examples/esp-idf/06_mic_test/components/esp32_s3_touch_lcd_1_85B`, а также `factory`/esp_xiaozhi для LVGL/тача/питания) → скопировать в `components/bsp_ws185b` с записью ревизии в `puck/firmware/UPSTREAM.md`. Не тащить весь репозиторий.
+- Создать `device_s3/firmware/` как ESP-IDF проект (`idf.py create-project` или скопировать структуру примера Waveshare).
+- Взять за основу BSP-компонент Waveshare из `github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B` (пример `examples/esp-idf/06_mic_test/components/esp32_s3_touch_lcd_1_85B`, а также `factory`/esp_xiaozhi для LVGL/тача/питания) → скопировать в `components/bsp_ws185b` с записью ревизии в `device_s3/firmware/UPSTREAM.md`. Не тащить весь репозиторий.
 - Проверить и сохранить в проекте `sdkconfig.defaults` из примера Waveshare (PSRAM Octal/Quad mode, flash 16 МБ, CPU 240 МГц, FreeRTOS, LVGL настройки, USB-Serial-JTAG/консоль, размер стека задач, watchdog). Не менять PSRAM/flash режимы наугад — взять из рабочего примера платы.
 - `partitions.csv`: OTA-совместимая разметка под 16 МБ (два app-слота ~3–4 МБ каждый + otadata + nvs + недостающее; либо один app-слот на MVP и задел под OTA). Зафиксировать в проекте.
 - CMake: `main` + компоненты `bsp_ws185b`, `puck_audio`, `puck_proto`, `puck_net`, `puck_power`, `puck_ui`, `puck_imu`, `puck_fuel`, `puck_ble` (последний — позже).
-- Команды сборки (документировать в `puck/firmware/README.md`):
+- Команды сборки (документировать в `device_s3/firmware/README.md`):
   ```
   idf.py set-target esp32s3
   idf.py build
@@ -49,7 +49,7 @@
 | TF-карта | SDMMC 4-bit | пины — BSP | BSP |
 | Батарея/заряд | BQ27220 + цепь заряда | — | схема |
 
-Правило: **не выдумывать GPIO** — использовать константы BSP (`bsp_board_internal.h`/заголовки BSP) или явно выписать из схемы PDF перед прошивкой; записать итоговую таблицу в `puck/firmware/docs/PINMAP.md`.
+Правило: **не выдумывать GPIO** — использовать константы BSP (`bsp_board_internal.h`/заголовки BSP) или явно выписать из схемы PDF перед прошивкой; записать итоговую таблицу в `device_s3/firmware/docs/PINMAP.md`.
 
 ## 4. Этапы bring-up (каждый — с критерием готовности)
 
