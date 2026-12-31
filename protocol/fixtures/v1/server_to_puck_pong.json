@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "pong",
+  "request_id": "req-1",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "nonce": 12345,
+    "server_time_ms": 1767225600100
+  }
+}

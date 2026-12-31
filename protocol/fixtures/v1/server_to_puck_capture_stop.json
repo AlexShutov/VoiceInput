@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "capture.stop",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "reason": "server_shutdown",
+    "stream_id": "a1b2c3d4-1111-4222-8333-444455556666"
+  }
+}

@@ -1137,6 +1137,7 @@ impl_msg_enum!(PuckToServer {
     AudioEnd("audio.end", AudioEndPayload),
     SetLanguage("set_language", SetLanguagePayload),
     Cancel("cancel", CancelPayload),
+    Error("error", ErrorPayload),
     Ping("ping", PingPayload),
 });
 
@@ -1435,5 +1436,68 @@ mod tests {
         let enc = encode_client_to_server(&msg, None, Some(1)).unwrap();
         assert_eq!(enc.typ, "error");
         assert_eq!(enc.payload["code"], json!("mic_unavailable"));
+    }
+
+    #[test]
+    fn puck_error_message_roundtrip() {
+        let raw = json!({"v":1,"type":"error","payload":{
+            "code":"audio_unavailable","message":"voice listen disabled on battery",
+            "details":{"reason":"battery_policy"}}});
+        let env = parse_envelope_str(&raw.to_string()).unwrap();
+        let msg = PuckToServer::decode(&env).unwrap();
+        assert!(
+            matches!(&msg, PuckToServer::Error(p) if p.code == "audio_unavailable"
+                && p.details["reason"] == json!("battery_policy"))
+        );
+        let enc = msg.encode(None, Some(1)).unwrap();
+        assert_eq!(enc.typ, "error");
+        assert_eq!(enc.payload["code"], json!("audio_unavailable"));
+    }
+
+    #[test]
+    fn recording_messages_decode_for_puck() {
+        let started = ServerToPuck::RecordingStarted(RecordingStartedPayload {
+            prompt_id: "0195c1a0-1111-7222-8333-444455556666".into(),
+            stream_id: "a1b2c3d4-1111-4222-8333-444455556666".into(),
+            target_client_id: Some("7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10".into()),
+            target_zone: Some("mac".into()),
+            source_kind: SourceKind::Puck,
+            source_id: "puck-01".into(),
+            language: "ru".into(),
+            activation: Activation::Button,
+            target_reason: "trigger".into(),
+            started_at_ms: 1_767_225_601_098,
+            max_duration_ms: 300_000,
+            archive_upload_requested: false,
+        });
+        let env = started.encode(None, Some(1_767_225_601_100)).unwrap();
+        let parsed = ServerToPuck::decode(&env).unwrap();
+        assert_eq!(parsed, started);
+
+        let finalized = ServerToPuck::RecordingFinalized(RecordingFinalizedPayload {
+            prompt_id: "0195c1a0-1111-7222-8333-444455556666".into(),
+            status: PromptStatus::Ready,
+            truncated: false,
+            delivery_status: DeliveryStatus::Pending,
+            transcript_id: Some("0195c1b1-1111-7222-8333-444455556666".into()),
+            text: Some("Открой файл".into()),
+            language: "ru".into(),
+            duration_ms: 4120,
+            stream_id: "a1b2c3d4-1111-4222-8333-444455556666".into(),
+            record_start_sample: Some(800),
+            record_end_sample: Some(66_720),
+            usage: Some(Usage {
+                recording_ms: 4120,
+                asr_audio_ms: 4120,
+            }),
+            archived: true,
+            archive_upload_expected: false,
+            error: None,
+        });
+        let env = finalized.encode(None, Some(1_767_225_605_200)).unwrap();
+        let parsed = ServerToPuck::decode(&env).unwrap();
+        assert!(matches!(&parsed, ServerToPuck::RecordingFinalized(p)
+            if p.status == PromptStatus::Ready && p.text.as_deref() == Some("Открой файл")));
+        assert_eq!(parsed, finalized);
     }
 }

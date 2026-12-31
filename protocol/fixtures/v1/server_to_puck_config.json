@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "config",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "brightness": 80,
+    "screen_timeout_s": 15
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "type": "recording.finalized",
+  "ts_ms": 1767225605200,
+  "payload": {
+    "archive_upload_expected": false,
+    "archived": true,
+    "delivery_status": "pending",
+    "duration_ms": 4120,
+    "error": null,
+    "language": "ru",
+    "prompt_id": "0195c1a0-1111-7222-8333-444455556666",
+    "record_end_sample": 66720,
+    "record_start_sample": 800,
+    "status": "ready",
+    "stream_id": "a1b2c3d4-1111-4222-8333-444455556666",
+    "text": "Открой файл",
+    "transcript_id": "0195c1b1-1111-7222-8333-444455556666",
+    "truncated": false,
+    "usage": {
+      "asr_audio_ms": 4120,
+      "recording_ms": 4120
+    }
+  }
+}

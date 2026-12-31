@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "state",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "activation": "button",
+    "finalizing": 0,
+    "language": "ru",
+    "prompt_id": "0195c1a0-1111-7222-8333-444455556666",
+    "source_id": "puck-01",
+    "source_kind": "puck",
+    "source_lost": false,
+    "state": "recording",
+    "target_client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+    "zone": "mac"
+  }
+}

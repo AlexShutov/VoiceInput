@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "language",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "allowed": [
+      "ru"
+    ],
+    "language": "ru"
+  }
+}

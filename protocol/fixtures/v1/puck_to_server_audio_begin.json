@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "audio.begin",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "activation": "button",
+    "channels": 2,
+    "frame_ms": 20,
+    "language_hint": "ru",
+    "pre_roll_ms": 1000,
+    "resume_of_stream_id": null,
+    "sample_rate": 16000,
+    "started_reason": "button",
+    "stream_id": "a1b2c3d4-1111-4222-8333-444455556666"
+  }
+}

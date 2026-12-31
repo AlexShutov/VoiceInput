@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "type": "hello_ok",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "activation_config": {
+      "button_enabled": true,
+      "commands_enabled": true,
+      "screen_timeout_s": 15,
+      "voice_listen_requires_usb": false
+    },
+    "active_prompt_id": null,
+    "allowed_languages": [
+      "ru"
+    ],
+    "device_id": "puck-01",
+    "heartbeat_interval_ms": 15000,
+    "idle_timeout_ms": 60000,
+    "language": "ru",
+    "max_frame_bytes": 4096,
+    "muted": false,
+    "protocol_version": 1,
+    "server_caps": {
+      "archive_flac": true,
+      "fts_search": true,
+      "stereo_mics": true
+    },
+    "server_time_ms": 1767225600100,
+    "session_id": "srv-ws-puck-0001",
+    "source": {
+      "id": "puck-01",
+      "kind": "puck",
+      "online": true,
+      "zone": "mac"
+    },
+    "state": "listening",
+    "target": {
+      "client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+      "mode": "auto",
+      "name": "MacBook Pro Alex",
+      "reason": "auto_activity",
+      "source_id": "puck-01",
+      "source_kind": "puck",
+      "zone": "mac"
+    },
+    "zone": "mac"
+  }
+}

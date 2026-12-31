@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "target",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "changed_reason": "auto_activity",
+    "target": {
+      "client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+      "mode": "auto",
+      "name": "MacBook Pro Alex",
+      "reason": "auto_activity",
+      "source_id": "puck-01",
+      "source_kind": "puck",
+      "zone": "mac"
+    }
+  }
+}
