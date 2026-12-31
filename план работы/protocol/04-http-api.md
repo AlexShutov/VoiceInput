@@ -80,7 +80,7 @@
 - `POST /api/v1/target` тело `{"mode":"self"|"auto"|"explicit","client_id":"…","caller_client_id":"…"}`; роль `client`; для `mode":"self"` обязателен `caller_client_id` (клиент передаёт свой id). Ответ — `TargetRef`. Сервер рассылает WS `target`.
 - `POST /api/v1/language` тело `{"language":"ru"|"en"}`; ответ `{"language":"ru","allowed":["ru","en"]}`; сервер рассылает WS `language`.
 
-Эти эндпоинты нужны для отладки и возможной веб-панели; основные клиенты используют WS. Оба требуют роль `client`. `POST /api/v1/target` — отладочный: при общем `client_token` поле `caller_client_id` самозаявленное и не проверяется; основной канал — WS `select_target`, где личность клиента известна по соединению (вопрос PLAN §9.16).
+Эти эндпоинты нужны для отладки и возможной веб-панели; основные клиенты используют WS. Оба требуют роль `client`. `POST /api/v1/target` — отладочный: при общем `client_token` поле `caller_client_id` самозаявленное и не проверяется; основной канал — WS `select_target`, где `client_id` берётся из `hello` соединения (тоже самозаявлен; один общий `client_token`, доверенная LAN — решение §9.16; не полагаться на «личность по соединению» без проверки).
 
 ## 5. Промпты: GET /api/v1/prompts (Hermes и история)
 
@@ -148,7 +148,7 @@ Query-параметры:
   "page": { "count": 1, "next_since_seq": 42, "next_since_updated_seq": 57, "has_more": false }
 }
 ```
-Семантика курсора: Hermes сохраняет `next_since_seq` (максимальный `seq` в items или прежний курсор при пустой странице) и в следующий раз запрашивает `since_seq=<cursor>`. Промпт попадает в выдачу `status=ready` один раз и далее не меняет `seq`. После `ready` промпт ещё может измениться (`delivery_status`, замена архива на `client_upload`): каждое изменение получает новый монотонный `updated_seq`, Hermes получает такие изменения отдельным курсором `since_updated_seq=<cursor2>` (любой статус, сортировка `updated_seq ASC`, `page.next_since_updated_seq`). Промпты в статусах `recording`/`processing` не отдаются при `status=ready`; если Hermes запросил `status=all` — они видны с текущим статусом.
+Семантика курсора: Hermes сохраняет `next_since_seq` (максимальный `seq` в items или прежний курсор при пустой странице) и запрашивает `since_seq=<cursor>`. Промпт попадает в выдачу `status=ready` один раз и далее не меняет `seq`. После `ready` промпт ещё может измениться (`delivery_status`, замена архива на `client_upload`): каждое изменение получает новый монотонный `updated_seq`; Hermes забирает изменения курсором `since_updated_seq=<cursor2>` (сортировка `updated_seq ASC`, `page.next_since_updated_seq` = максимальный отданный `updated_seq` или прежний курсор при пустой странице). **Если передан `since_updated_seq`, фильтр `status` не применяется и по умолчанию равен `all`** (не `ready`); если передан `since_seq` или явный `status` — `since_updated_seq` игнорируется. При нескольких изменениях одного промпта между опросами Hermes получает его последнее состояние один раз (это синхронизация состояния, не журнал событий); инициализация: первый вызов `since_updated_seq=0` отдаёт все промпты с `updated_seq>0` — после начальной синхронизации по `since_seq` Hermes ставит курсор на текущий максимум или дедуплицирует по `prompt_id`. Промпты в статусах `recording`/`processing` не отдаются при `status=ready`; при `status=all` видны с текущим статусом.
 
 `delivery_status`: `pending` — текст отправлен, ждём ack; `delivered` — ack `ok=true`; `failed` — ack `ok=false` или цель офлайн/очередь недоступна (`delivery_error` = код из ack или `target_offline`); `unknown` — нет ack 5 с (не переотправляется); `no_target` — цели не было; `not_required` — цель не клиент (будущий ambient). Повторная доставка текста после реконнекта клиента не выполняется (D20). `truncated=true` — промпт финализирован с усечением (`error_code` = `source_lost` или `recording_too_long`).
 
@@ -203,7 +203,7 @@ X-Client-Id: <uuid>         (опционально; для аудита)
 
 ## 9. GET /api/v1/search
 
-Query: `q` (обязательный, строка ≥ 2 символов; sanitize для FTS5 MATCH — экранировать кавычки/операторы), `limit` 1..100 (по умолчанию 20), `offset` ≥ 0, `language`, `zone`, `source_kind`, `from_ms`, `to_ms`, `order` (`relevance|time_desc`, по умолчанию `relevance`). Поиск по двум FTS5-таблицам (server/05 §2.1): если все токены запроса ≥ 3 символов — `prompts_fts_trigram` (`tokenize='trigram'`, подстрочный поиск покрывает русские словоформы: «открой» находит «открыл»), иначе `prompts_fts` (`unicode61`); каждый токен оборачивается в двойные кавычки (экранирование операторов), сниппет/ранжирование — из запрошенной таблицы (`bm25`).
+Query: `q` (обязательный, строка ≥ 2 символов; sanitize для FTS5 MATCH — экранировать кавычки/операторы), `limit` 1..100 (по умолчанию 20), `offset` ≥ 0, `language`, `zone`, `source_kind`, `from_ms`, `to_ms`, `order` (`relevance|time_desc`, по умолчанию `relevance`). Поиск по одной FTS5-таблице `prompts_fts` (`unicode61`, D15): каждый токен экранируется двойными кавычками; для токенов длиной ≥3 символов используется префиксный запрос (`"токен"*` — находит словоформы по началу слова: «открыл» → «открыла»), для коротких — точный; без стемминга и без trigram; сниппет/ранжирование — из `prompts_fts` (`bm25(prompts_fts)`).
 
 Ответ:
 ```json

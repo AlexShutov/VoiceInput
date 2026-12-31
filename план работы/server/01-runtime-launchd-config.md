@@ -120,8 +120,8 @@ version = 1
 
 [server]
 bind = "0.0.0.0"            # адрес привязки при lan_policy="always"
-lan_policy = "always"        # "always" | "trusted_subnets" — вне доверенных сетей сервер слушает только 127.0.0.1 (поездка/отладка; Windows тогда не подключится)
-trusted_subnets = []         # например ["192.168.1.0/24"]; адреса локальных интерфейсов проверяются при старте
+lan_policy = "always"        # MVP: только always (D16); trusted_subnets не делаем
+bind = "0.0.0.0"             # при поездке вручную можно "127.0.0.1"
 port = 8720
 instance_name = "voiceinput" # mDNS instance
 mdns_enabled = true
@@ -205,7 +205,7 @@ command_fuzzy_max_distance = 1   # Левенштейн для слова "пр�
 command_match_window_tokens = 4
 listen_when_no_puck_commands_enabled = false  # непрерывное прослушивание на встроенном микрофоне Mac по умолчанию выкл (приватность/батарея)
 button_mode = "toggle"          # "toggle" (button.action="tap") | "hold" ("down"/"up") — информационно: сервер реагирует на action
-button_long_press_ms = 2000     # долгое нажатие — локальное действие шайбы (cancel во время записи)
+button_long_press_ms = 2000     # долгое нажатие — только локальное действие шайбы (экран/сон); запись не отменяет
 auto_stop_on_silence_ms = 30000   # страховка для режима команд (если не сказали "конец промпта")
 auto_stop_on_max = true
 source_lost_grace_ms_puck = 90000    # ожидание resume после обрыва потока шайбы (буфер 60 с + реконнект)
@@ -236,7 +236,7 @@ archive_mismatch_tolerance = 0.20
 min_free_disk_mb = 2048      # предупреждение в лог/статус при меньшем свободном месте
 flac_compression_level = 5
 vacuum_on_start = false
-fts_trigram = true             # вторая FTS5-таблица (trigram) для русских словоформ
+fts_prefix = true            # D15: unicode61 + префиксный запрос ("токен"* для ≥3 символов); trigram-таблицы нет
 
 [power]
 keep_awake_on_ac = true
@@ -273,7 +273,7 @@ ambient_enabled = false      # задел под Pi 5 хаб; в MVP false
 - `allowed_languages` ⊆ языков установленной модели (`tinyasr_lang_count/ tinyasr_lang`), иначе ошибка старта `language_unsupported`.
 - `port` не совпадает с занятым (проверка bind, ошибка с понятным сообщением).
 - При `bind=127.0.0.1` mDNS можно оставить (рекламируется локально, но Windows не достучится); предупредить в логе.
-- `lan_policy="trusted_subnets"`: если ни один адрес локальных интерфейсов не входит в `trusted_subnets` — сервер привязывается только к `127.0.0.1` с предупреждением в логе и `/api/v1/status`; пустой `trusted_subnets` при этой политике — тоже только loopback.
+- `lan_policy="always"` (D16): сервер слушает `bind` (по умолчанию `0.0.0.0:8720`); `trusted_subnets` не используется; ручной `bind="127.0.0.1"` — для поездки/отладки (шайба тогда недоступна).
 
 ## 5. Модели TinyASR (скачивание с Hugging Face, кэш, закрепление)
 
@@ -294,7 +294,7 @@ CPU-эталон/резерв (`tinyasr_cpu`, если включён `engine="t
 `voice-input-server doctor` проверяет и печатает таблицу:
 - версия бинарника/протокола, платформа/архитектура;
 - наличие и права `config.toml`, валидность, наличие токенов (не печатать значения, только «set»);
-- свободный порт 8720 / возможность bind на `0.0.0.0` и `127.0.0.1`; при `lan_policy="trusted_subnets"` — попадает ли текущая сеть в доверенные (иначе «только loopback»);
+- свободный порт 8720 / возможность bind на `0.0.0.0` (и на `127.0.0.1`, если задан ручной bind); `lan_policy="always"`;
 - наличие моделей, SHA-256, размеры, языки модели (если удаётся загрузить), ожидаемая версия tinyasr ABI (для CPU-резерва);
 - MLX-сервер: порт 8731 на loopback, `GET /v1/models` отвечает, модель `TelegramMessenger/TinyASR` загружена/пак `en-ru-uk`, `mlx-audio` установлен в `$DATA/mlx-venv`, HF-кэш/локальная копия пака и SHA-256 в манифесте, версия `mlx-audio`/`mlx`, наличие `python`; статус процесса/рестартов;
 - БД: файл существует, миграции применены, `PRAGMA integrity_check`, размер WAL;
