@@ -48,3 +48,5 @@ voice-input-server version
 - Server: `cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - Real MLX tests/bench require `mlx-audio.server` up on 8731 with TinyASR loaded (they skip gracefully otherwise):
   `cargo test --release --test real_mlx real_mlx_bench -- --ignored --nocapture`
+
+- Live-preview patch: `python3 server/scripts/patch_mlx_partials.py` patches `$DATA/mlx-venv/.../mlx_audio/server.py` so `/v1/audio/transcriptions/realtime` emits periodic partial updates (~0.8 s, buffer ≥0.5 s growth) instead of a single 1.5 s partial; restart MLX/supervisor after applying. Backup is kept next to server.py; re-apply after venv recreation.
