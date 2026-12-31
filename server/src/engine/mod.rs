@@ -3763,22 +3763,18 @@ impl Engine {
                         live.last_preview_clock_ms = now_c;
                         let mut pwords: Vec<TimedWord> = Vec::new();
                         let mut commands_mode = false;
-                        if let Some((act_canon, started_by, _, rec_start, _, _, _)) = &active_info
+                        if let Some((act_canon, started_by, _, _rec_start, _, _, _)) = &active_info
                             && act_canon == canonical
                         {
                             commands_mode = *started_by == StartedBy::Commands;
-                            pwords.extend(
-                                live.live_words
-                                    .iter()
-                                    .filter(|w| w.start_sample >= *rec_start)
-                                    .cloned(),
-                            );
-                            pwords.extend(
-                                live.partial_words
-                                    .iter()
-                                    .filter(|w| w.start_sample >= *rec_start)
-                                    .cloned(),
-                            );
+                            // Use committed words after the recording start floor plus the
+                            // complete current partial snapshot; command words are stripped
+                            // by token text, not by approximate proportional timestamps (those
+                            // shift as the utterance grows and previously cut previews to one
+                            // word).
+                            let start_idx = live.start_floor_idx.min(live.live_words.len());
+                            pwords.extend(live.live_words[start_idx..].iter().cloned());
+                            pwords.extend(live.partial_words.iter().cloned());
                         }
                         if !pwords.is_empty() {
                             let asr_words: Vec<crate::asr::Word> = pwords

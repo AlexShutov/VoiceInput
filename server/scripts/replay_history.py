@@ -160,11 +160,12 @@ def env(typ: str, payload: dict, rid: str | None = None) -> str:
 
 async def replay_one(base_url: str, client_token: str, puck_token: str, cfg: dict, prompt: dict, start_wav: list[int], stop_wav: list[int], max_stop_latency: float, verbose: bool) -> dict:
     prompt_wav = read_wav16(pathlib.Path(prompt["audio"]))
-    gap = [0] * 3200
-    tail = [0] * 8000
-    audio = start_wav + gap + prompt_wav + gap + stop_wav + tail
+    start_gap = [0] * 12000   # pause after activation phrase so commands are cleanly separated
+    stop_gap = [0] * 14400    # pause before stop phrase (MLX VAD silence > 0.5 s)
+    tail = [0] * 12000
+    audio = start_wav + start_gap + prompt_wav + stop_gap + stop_wav + tail
     frames = [audio[i:i + 320] for i in range(0, len(audio), 320)]
-    stop_frame_start = (len(start_wav) + len(gap) + len(prompt_wav) + len(gap)) // 320
+    stop_frame_start = (len(start_wav) + len(start_gap) + len(prompt_wav) + len(stop_gap)) // 320
     stop_frame_end = min(len(frames), stop_frame_start + (len(stop_wav) + 319) // 320)
     previews: list[tuple[float, str]] = []
     finals: list[tuple[float, str, str, int | None]] = []

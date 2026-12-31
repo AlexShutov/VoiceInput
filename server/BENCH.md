@@ -26,7 +26,7 @@ GIT_TERMINAL_PROMPT=0 "$DATA/mlx-venv/bin/pip" install --no-deps --force-reinsta
   "git+https://github.com/Blaizzy/mlx-audio.git@264110a753ae37f31c6813e23ee1ed5ea90e5326"
 ```
 
-Важно (live-preview): установленный в venv `mlx_audio/server.py` пропатчен скриптом `server/scripts/patch_mlx_partials.py` (бэкап рядом с файлом). Upstream-эндпоинт `/v1/audio/transcriptions/realtime` отдавал partial только один раз на 1.5 с, затем финальные чанки при тишине 0.5 с или буфере 5 с — из-за этого текст в поле появлялся только в конце фразы. Патч включает повторные partial каждые ~0.8 с при росте буфера ≥0.5 с (буфер не очищается), что даёт live-обновления текста во время диктовки. При пересоздании venv повторить: `python3 server/scripts/patch_mlx_partials.py`.
+Важно (live-preview): установленный в venv `mlx_audio/server.py` пропатчен скриптом `server/scripts/patch_mlx_partials.py` (бэкап рядом с файлом). Upstream-эндпоинт `/v1/audio/transcriptions/realtime` отдавал partial только один раз на 1.5 с, затем финальные чанки при тишине 0.5 с или буфере 5 с — из-за этого текст в поле появлялся только в конце фразы. Патч включает повторные partial каждые ~1.4 с при росте буфера ≥0.9 с (буфер не очищается), что даёт live-обновления текста во время диктовки. При пересоздании venv повторить: `python3 server/scripts/patch_mlx_partials.py`.
 
 ## Фактические API MLX-адаптера
 

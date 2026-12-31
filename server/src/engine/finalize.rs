@@ -416,6 +416,14 @@ pub fn clean_final_words(
         .map(|p| tokenize_phrase(p))
         .filter(|p| !p.is_empty())
         .collect();
+    let stop_firsts: Vec<&str> = stop_toks
+        .iter()
+        .filter_map(|p| p.first().map(String::as_str))
+        .collect();
+    let stop_lasts: Vec<&str> = stop_toks
+        .iter()
+        .filter_map(|p| p.last().map(String::as_str))
+        .collect();
     let mut ws: Vec<Word> = words.to_vec();
     // Also fallback: if no words provided but text has tokens, synthesize placeholder words
     if ws.is_empty() && !text.trim().is_empty() {
@@ -538,7 +546,26 @@ pub fn clean_final_words(
                 }
                 for k in 1..=phrase.len().min(ws.len()) {
                     let tail_start = ws.len() - k;
-                    let min_prefix = if k == 1 { 4 } else { 2 };
+                    if k == 1 {
+                        let text_tok = norm(&ws[tail_start]);
+                        // Single leaked token: only stop-phrase first words ("конец", "коне")
+                        // or *truncated* forms of the last word ("пром", "прмп"), never a
+                        // complete last-word variant like "промпт"/"промпта" — the user may
+                        // legitimately dictate that word at the end of the prompt.
+                        let first_match = stop_firsts
+                            .iter()
+                            .any(|f| partial_token_matches(f, &text_tok, fuzzy, 4));
+                        let is_full_last = stop_lasts.iter().any(|l| *l == text_tok);
+                        let last_match = !is_full_last
+                            && stop_lasts
+                                .iter()
+                                .any(|l| partial_token_matches(l, &text_tok, fuzzy, 4));
+                        if first_match || last_match {
+                            matched_len = matched_len.max(1);
+                        }
+                        continue;
+                    }
+                    let min_prefix = 2;
                     let prefix = (0..k).all(|j| {
                         let text_tok = norm(&ws[tail_start + j]);
                         partial_token_matches(&phrase[j], &text_tok, fuzzy, min_prefix)
@@ -722,9 +749,9 @@ mod tests {
     fn clean_final_strips_partial_stop_suffix() {
         let starts = vec!["начало промпта".to_string()];
         let stops = vec!["конец промпта".to_string()];
-        let words = vec![w("Привет"), w("мир"), w("промпта")];
+        let words = vec![w("Привет"), w("мир"), w("пром")];
         let (text, _) = clean_final_words(
-            "Привет мир промпта",
+            "Привет мир пром",
             &words,
             &Some((0, 100)),
             &Some((200, 300)),
@@ -733,5 +760,38 @@ mod tests {
             1,
         );
         assert_eq!(text, "Привет мир");
+    }
+
+    #[test]
+    fn clean_final_keeps_dictated_final_word_promt() {
+        let starts = vec!["начала промпта".to_string(), "начало промпта".to_string()];
+        let stops = vec![
+            "конец промпта".to_string(),
+            "конец промта".to_string(),
+            "конец промт".to_string(),
+            "конец промпт".to_string(),
+        ];
+        let words = vec![w("в"), w("сам"), w("промпт")];
+        let (text, _) = clean_final_words(
+            "в сам промпт",
+            &words,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "в сам промпт");
+        let words2 = vec![w("в"), w("сам"), w("промпта")];
+        let (text2, _) = clean_final_words(
+            "в сам промпта",
+            &words2,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text2, "в сам промпта");
     }
 }
