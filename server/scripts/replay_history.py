@@ -212,7 +212,7 @@ async def replay_one(base_url: str, client_token: str, puck_token: str, cfg: dic
                         if not isinstance(raw, bytes): consume(json.loads(raw))
                 except asyncio.TimeoutError:
                     pass
-            deadline = time.time() + max(25.0, max_stop_latency + 12.0)
+            deadline = time.time() + max(45.0, max_stop_latency + 35.0)
             while time.time() < deadline and not finals:
                 try: raw = await asyncio.wait_for(ws.recv(), timeout=0.5)
                 except asyncio.TimeoutError: continue
@@ -278,10 +278,11 @@ async def run(args) -> int:
         print("no historical prompts found"); return 2
     start_wav, stop_wav = make_command_wavs(cfg, pathlib.Path(tempfile.gettempdir()) / "voiceinput-replay-cmds")
     sw, tw = read_wav16(start_wav), read_wav16(stop_wav)
-    proc = None; tmp = None; port = args.port
-    if args.live:
-        base = "http://127.0.0.1:8720"
-    else:
+    port = args.port
+    results = []
+
+    def start_isolated():
+        import urllib.request
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="voiceinput-replay-"))
         cfg_path = write_isolated_config(cfg_text, tmp, port)
         bin_path = d / "bin/voice-input-server"
@@ -291,37 +292,49 @@ async def run(args) -> int:
         log_f = open(log_path, "wb")
         proc = subprocess.Popen([str(bin_path), "serve", "--config", str(cfg_path)], stdout=log_f, stderr=subprocess.STDOUT)
         base = f"http://127.0.0.1:{port}"
-        import urllib.request
         ready = False
-        for _ in range(80):
+        for _ in range(120):
             if proc.poll() is not None: break
             try:
                 with urllib.request.urlopen(base + "/health", timeout=1) as r:
-                    if r.status == 200: ready = True; break
-            except Exception: pass
+                    if r.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                pass
             time.sleep(0.25)
         if not ready:
             print("isolated server failed to start; log tail:")
             print(log_path.read_text(errors="ignore")[-1500:])
-            if proc: proc.terminate()
-            shutil.rmtree(tmp, ignore_errors=True)
-            return 2
-    results = []
-    try:
-        for p in prompts:
-            r = await replay_one(base, cfg["auth"]["client_token"], cfg["auth"]["puck_token"], cfg, p, sw, tw, args.max_stop_latency, args.verbose)
-            results.append(r)
-            mark = "PASS" if r.get("pass") else "FAIL"
-            print(f"[{mark}] {r['id'][:8]} stored={p['text'][:60]!r} final={r.get('final_text','')[:60]!r} previews={r.get('preview_count')} stop={r.get('stop_latency_s')}s fails={r.get('fails') or r.get('error')}")
-            if args.verbose:
-                for pv in r.get("previews", []): print("   preview", pv)
-                for w in r.get("warns", []): print("   warn:", w)
-    finally:
-        if proc:
             proc.terminate()
-            try: proc.wait(timeout=8)
-            except subprocess.TimeoutExpired: proc.kill()
-        if tmp: shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+            return None, None, None
+        return proc, tmp, base
+
+    for p in prompts:
+        proc = None; tmp = None; base = None
+        try:
+            if args.live:
+                base = "http://127.0.0.1:8720"
+            else:
+                # Fresh isolated server per prompt prevents a missed stop/prompt
+                # from leaking into the next replay.
+                proc, tmp, base = start_isolated()
+                if base is None:
+                    return 2
+            r = await replay_one(base, cfg["auth"]["client_token"], cfg["auth"]["puck_token"], cfg, p, sw, tw, args.max_stop_latency, args.verbose)
+        finally:
+            if proc:
+                proc.terminate()
+                try: proc.wait(timeout=8)
+                except subprocess.TimeoutExpired: proc.kill()
+            if tmp: shutil.rmtree(tmp, ignore_errors=True)
+        results.append(r)
+        mark = "PASS" if r.get("pass") else "FAIL"
+        print(f"[{mark}] {r['id'][:8]} stored={p['text'][:60]!r} final={r.get('final_text','')[:60]!r} previews={r.get('preview_count')} stop={r.get('stop_latency_s')}s fails={r.get('fails') or r.get('error')}")
+        if args.verbose:
+            for pv in r.get("previews", []): print("   preview", pv)
+            for w in r.get("warns", []): print("   warn:", w)
     out_dir = pathlib.Path(os.environ.get("HOME", ".")) / "Library/Logs/VoiceInput/history-replay"
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
