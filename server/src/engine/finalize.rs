@@ -373,7 +373,7 @@ fn words_to_records(words: &[Word], duration_ms: u64) -> Vec<WordRecord> {
 pub fn clean_final_words(
     text: &str,
     words: &[Word],
-    _start_span: &Option<(u64, u64)>,
+    start_span: &Option<(u64, u64)>,
     stop_span: &Option<(u64, u64)>,
     start_phrases: &[String],
     stop_phrases: &[String],
@@ -435,26 +435,66 @@ pub fn clean_final_words(
         let new_len = ws.len() - matched_len;
         ws.truncate(new_len);
     }
-    // Approximate live timestamps can leave a prefix or suffix of the stop phrase at the
-    // tail of the trimmed audio (usually just "конец"). Strip that partial leak too; only
-    // do this when stop_span is present so auto-stop prompts keep legitimate trailing words.
+    // Approximate live timestamps can leave a prefix or suffix of a command phrase at the
+    // trimmed boundary (e.g. "конец", "промпта" or truncated "конец про"). Strip those
+    // partial leaks too; only when the command span is present so auto-stop prompts keep
+    // legitimate edge words.
+    if start_span.is_some() {
+        for _ in 0..2 {
+            let mut matched_len = 0usize;
+            for phrase in &start_toks {
+                if phrase.len() <= 1 || ws.is_empty() {
+                    continue;
+                }
+                for k in 1..=phrase.len().min(ws.len()) {
+                    let prefix = (0..k).all(|j| {
+                        let text_tok = norm(&ws[j]);
+                        partial_token_matches(
+                            &phrase[j],
+                            &text_tok,
+                            fuzzy,
+                            if k == 1 { 4 } else { 2 },
+                        )
+                    });
+                    let suffix_phrase = &phrase[phrase.len() - k..];
+                    let suffix = (0..k).all(|j| {
+                        let text_tok = norm(&ws[j]);
+                        partial_token_matches(
+                            &suffix_phrase[j],
+                            &text_tok,
+                            fuzzy,
+                            if k == 1 { 4 } else { 2 },
+                        )
+                    });
+                    if prefix || suffix {
+                        matched_len = matched_len.max(k);
+                    }
+                }
+            }
+            if matched_len == 0 {
+                break;
+            }
+            ws.drain(..matched_len);
+        }
+    }
     if stop_span.is_some() {
         for _ in 0..2 {
             let mut matched_len = 0usize;
             for phrase in &stop_toks {
-                if phrase.len() <= 1 || ws.len() < phrase.len() {
+                if phrase.len() <= 1 || ws.is_empty() {
                     continue;
                 }
-                for k in 1..phrase.len() {
-                    if k > ws.len() {
-                        break;
-                    }
+                for k in 1..=phrase.len().min(ws.len()) {
                     let tail_start = ws.len() - k;
-                    let prefix = phrase_matches_at(&ws, tail_start, &phrase[..k], fuzzy, &norm);
+                    let min_prefix = if k == 1 { 4 } else { 2 };
+                    let prefix = (0..k).all(|j| {
+                        let text_tok = norm(&ws[tail_start + j]);
+                        partial_token_matches(&phrase[j], &text_tok, fuzzy, min_prefix)
+                    });
                     let suffix_phrase = &phrase[phrase.len() - k..];
                     let suffix = (0..k).all(|j| {
                         let text_tok = norm(&ws[tail_start + j]);
-                        token_matches(&suffix_phrase[j], &text_tok, false, fuzzy)
+                        partial_token_matches(&suffix_phrase[j], &text_tok, fuzzy, min_prefix)
                     });
                     if prefix || suffix {
                         matched_len = matched_len.max(k);
@@ -475,6 +515,28 @@ pub fn clean_final_words(
         .collect::<Vec<_>>()
         .join(" ");
     (cleaned_text, ws)
+}
+
+fn partial_token_matches(
+    phrase_tok: &str,
+    text_tok: &str,
+    fuzzy: usize,
+    min_prefix_len: usize,
+) -> bool {
+    if phrase_tok == text_tok || token_matches(phrase_tok, text_tok, false, fuzzy) {
+        return true;
+    }
+    let plen = phrase_tok.chars().count();
+    let tlen = text_tok.chars().count();
+    // ASR may cut a command word short at the boundary: "про" вместо "промпта".
+    if tlen >= min_prefix_len && plen > tlen && phrase_tok.starts_with(text_tok) {
+        return true;
+    }
+    // Or mis-recognize a short ending on an otherwise complete command word.
+    if plen >= 4 && tlen > plen && tlen <= plen + 2 && text_tok.starts_with(phrase_tok) {
+        return true;
+    }
+    false
 }
 
 fn phrase_matches_at<F: Fn(&Word) -> String>(
@@ -530,6 +592,51 @@ mod tests {
         let words = vec![w("Это"), w("конец")];
         let (text, _) = clean_final_words("Это конец", &words, &None, &None, &starts, &stops, 1);
         assert_eq!(text, "Это конец");
+    }
+
+    #[test]
+    fn clean_final_strips_truncated_stop_words() {
+        let starts = vec!["начало промпта".to_string(), "начала промпта".to_string()];
+        let stops = vec!["конец промпта".to_string(), "конец промта".to_string()];
+        let words = vec![w("Тест"), w("конец"), w("про")];
+        let (text, _) = clean_final_words(
+            "Тест конец про",
+            &words,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "Тест");
+    }
+
+    #[test]
+    fn clean_final_strips_partial_start_suffix_but_keeps_short_legit_word() {
+        let starts = vec!["начала промпта".to_string()];
+        let stops = vec!["конец промпта".to_string()];
+        let words = vec![w("промпта"), w("Привет"), w("мир")];
+        let (text, _) = clean_final_words(
+            "промпта Привет мир",
+            &words,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "Привет мир");
+        let words2 = vec![w("на"), w("столе"), w("привет")];
+        let (text2, _) = clean_final_words(
+            "на столе привет",
+            &words2,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text2, "на столе привет");
     }
 
     #[test]

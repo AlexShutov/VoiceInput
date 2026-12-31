@@ -182,18 +182,51 @@ impl CommandsMatcher {
                         continue;
                     }
                     let mut ok = true;
+                    let mut start_sample = norm[i].0.start_sample;
+                    let mut end_sample = norm[i + l - 1].0.end_sample;
                     for k in 0..l {
-                        if !token_matches(&phrase[k], &norm[i + k].1, k == 0, self.fuzzy_max) {
-                            ok = false;
-                            break;
+                        let phrase_tok = &phrase[k];
+                        let (word, text_tok) = &norm[i + k];
+                        if token_matches(phrase_tok, text_tok, k == 0, self.fuzzy_max) {
+                            continue;
                         }
+                        let plen = phrase_tok.chars().count();
+                        let tlen = text_tok.chars().count();
+                        let dur = word.end_sample.saturating_sub(word.start_sample);
+                        // Live ASR may glue a boundary word to the command: "промпта" + "тест"
+                        // becomes "промптатест". Accept a command-word prefix of the last
+                        // token (start phrases) or a suffix of the first token (stop phrases)
+                        // and estimate the phrase boundary inside that token.
+                        if k == l - 1
+                            && l > 1
+                            && plen >= 4
+                            && tlen > plen
+                            && text_tok.starts_with(phrase_tok)
+                        {
+                            end_sample = word.start_sample + dur * plen as u64 / tlen as u64;
+                            continue;
+                        }
+                        if kind == PhraseKind::Stop
+                            && k == 0
+                            && l > 1
+                            && plen >= 4
+                            && tlen > plen
+                            && text_tok.ends_with(phrase_tok)
+                        {
+                            let prefix_len = tlen - plen;
+                            start_sample =
+                                word.start_sample + dur * prefix_len as u64 / tlen as u64;
+                            continue;
+                        }
+                        ok = false;
+                        break;
                     }
                     if ok {
                         let m = PhraseMatch {
                             kind,
                             phrase_index: pi,
-                            start_sample: norm[i].0.start_sample,
-                            end_sample: norm[i + l - 1].0.end_sample,
+                            start_sample,
+                            end_sample,
                             normalized_words: norm[i..i + l].iter().map(|x| x.1.clone()).collect(),
                         };
                         // choose match with latest end
@@ -310,8 +343,12 @@ mod tests {
     #[test]
     fn wrong_first_token_not_matched_and_old_phrase_out_of_window() {
         let mut m = matcher();
-        let words = vec![w("начала", 100, 400), w("промпта", 500, 900)];
+        let words = vec![w("начнем", 100, 400), w("промпта", 500, 900)];
         assert!(m.detect(PhraseKind::Start, &words, true).is_none());
+        // вариант "начала промпта" поддержан явно в списке фраз
+        let variant = vec![w("начала", 100, 400), w("промпта", 500, 900)];
+        let hit_var = m.detect(PhraseKind::Start, &variant, true).unwrap();
+        assert_eq!(hit_var.kind, PhraseKind::Start);
         let mut all = vec![w("начало", 0, 300), w("промпта", 350, 700)];
         for i in 0..10 {
             all.push(w("слово", 1000 + i * 300, 1200 + i * 300));
@@ -320,6 +357,22 @@ mod tests {
         assert!(m.detect(PhraseKind::Start, &all[4..], true).is_none());
         let hit = m.detect(PhraseKind::Start, &all[..2], true);
         assert!(hit.is_some());
+    }
+
+    #[test]
+    fn glued_words_at_command_boundary() {
+        let mut m = matcher();
+        // "начало промпта" + "тест" слились в "промптатест"
+        let words = vec![w("Начало", 0, 300), w("промптатест", 350, 950)];
+        let hit = m.detect(PhraseKind::Start, &words, true).unwrap();
+        assert_eq!(hit.kind, PhraseKind::Start);
+        // phrase end estimated inside the glued token, not at its end
+        assert!(hit.end_sample > 350 * 16 && hit.end_sample < 950 * 16);
+        // "тест" слился с "конец" перед стоп-фразой
+        let words2 = vec![w("тестконец", 1000, 1600), w("промпта", 1650, 2100)];
+        let hit2 = m.detect(PhraseKind::Stop, &words2, true).unwrap();
+        assert_eq!(hit2.kind, PhraseKind::Stop);
+        assert!(hit2.start_sample > 1000 * 16 && hit2.start_sample < 1600 * 16);
     }
 
     #[test]
