@@ -17,7 +17,7 @@ pub struct ClientConn {
     pub last_message_at_ms: u64,
     pub last_activity: Option<ActivityState>,
     pub capturing: Option<ActiveCapture>, // stream_id, activation
-    pub delivery_pending: HashMap<PromptId, Instant>, // ожидание text.ack
+    pub delivery_pending: HashMap<PromptId, Instant>, // ожидание text.ack (без переотправки после реконнекта, D20)
 }
 pub struct PuckConn {
     pub device_id: DeviceId,
@@ -156,7 +156,7 @@ impl Delivery {
 - Если клиент офлайн/очередь переполнена → `delivery_status="failed"`, `delivery_error="target_offline"`; запись в БД; `recording.finalized` содержит `delivery_status` (protocol/03 §2.5).
 - Ожидание `text.ack`: таймер 5 с (tokio sleep); при получении ack `ok=true` → `delivered`, `method` из ack; при `ok=false` → `failed` с `delivery_error` = код из ack (текст остаётся в архиве; клиент мог положить в буфер). При таймауте → `unknown` (не повторять вслепую; лог). Повторный `text.ack` обновляет статус идемпотентно. Каждое изменение `delivery_status` меняет `updated_seq` промпта.
 - Сервер обновляет БД `delivery_status`, `delivery_error`, `delivered_at_ms`, `delivery_method`.
-- Клиент обязан не вставлять один и тот же `prompt_id` дважды (дедупликация по prompt_id; на повтор — ack `ok:true, duplicate:true`). **Повторная доставка после реконнекта:** при `hello_ok` сервер повторно шлёт `text` для промптов этой цели со `delivery_status ∈ {pending, unknown}`, созданных не позже `text_resend_window_ms` (10 мин); более старшие не пересылаются.
+- Клиент обязан не вставлять один и тот же `prompt_id` дважды (дедупликация по prompt_id в памяти; на повтор — ack `ok:true, duplicate:true`). **Повторная доставка после реконнекта не выполняется (D20):** при `hello_ok` сервер не шлёт старые `text` (ни `pending`, ни `unknown`); при офлайне цели — `failed target_offline`; промпт доступен через API/архив.
 - Отмена/ошибка финализации: `recording.finalized` со статусом failed/cancelled; `text` не шлётся.
 - Что если целевой клиент переподключился во время processing? Он получит `recording.started`? Нет (он не был в сети при старте) — но получит `recording.finalized`/`text` после финализации, если уже онлайн; этого достаточно. Клиент не обязан знать prompt_id заранее для вставки; для archive upload ему нужен prompt_id — если клиент был источником и переподключился до финализации, он мог пропустить `recording.started`; в `recording.started` шлём broadcast всем клиентам, а не только источнику, чтобы целевой клиент (если онлайн) знал prompt_id для возможного upload (upload делает только источник-микрофон). Для шайбы архив строит сервер.
 
@@ -189,5 +189,5 @@ impl Delivery {
 
 - Таблица сценариев активности (см. §2.2) как юнит-тесты `TargetManager` с управляемыми часами (`tokio::time::pause` или абстрактный clock).
 - Pin/auto/puck zone; офлайн цели; две зоны; фолбэк шайба→локальный микрофон; приоритет шайбы только при совпадении зоны; mute шайбы; смена цели во время записи (цель зафиксирована); кнопка шайбы меняет цель на её зону.
-- Доставка: ack ok/failed/timeout/повторный/офлайн; статусы в БД; клиент не вставляет дубль; повторная доставка после реконнекта (pending/unknown в окне 10 мин) и дедупликация.
+- Доставка: ack ok/failed/timeout/повторный/офлайн; статусы в БД; клиент не вставляет дубль (дедуп в памяти); повторной доставки после реконнекта нет (D20); при офлайне — `failed target_offline`.
 - Интеграция с фейковым WS-клиентом и фейковой шайбой (mock connections).

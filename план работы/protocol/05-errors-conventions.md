@@ -108,7 +108,7 @@ HTTP-статус подбирается по смыслу (см. `04-http-api.m
 | Макс. длина промпта | 5 мин (`max_prompt_ms=300000`) | сервер |
 | Pre-roll | 250 мс клиенты / до 1000 мс шайба | сообщения `audio.begin`; `keep_mic_warm` клиента |
 | Ожидание resume при пропаже источника (`resume_grace_ms`) | 90 000 мс шайба / 10 000 мс клиент | сервер `dictation.*` |
-| Окно повторной доставки `text` (`text_resend_window_ms`) | 600 000 мс | сервер `protocol.*` |
+| Повторная доставка `text` после реконнекта | не выполняется (D20, окно отменено) | сервер `protocol.*` |
 | Долгое нажатие кнопки (`button_long_press_ms`) | 2000 мс | прошивка/сервер |
 | Макс. очередь аудио потребителя ASR (вход/архив — без потерь) | 3000 мс | сервер |
 | Макс. разрыв потока без `DISCONTINUITY` | 2000 мс (иначе новая ASR-сессия) | сервер |
@@ -122,7 +122,7 @@ HTTP-статус подбирается по смыслу (см. `04-http-api.m
 ### Статусы промпта и доставки (единые значения)
 
 - `status`: `recording|processing|ready|failed|cancelled`; усечение — флаг `truncated` (`error_code` = `source_lost|recording_too_long`).
-- `delivery_status`: `pending|delivered|failed|unknown|no_target|not_required`; `delivery_error` хранит код (`target_offline`, код из `text.ack`, `server_restart`).
+- `delivery_status`: `pending|delivered|failed|unknown|no_target|not_required`; `delivery_error` хранит код (`target_offline`, код из `text.ack`, `server_restart`); повторная доставка после реконнекта не делается (D20), `unknown` не переотправляется.
 
 ## 5. Идемпотентность и повторы
 

@@ -183,7 +183,7 @@
     "prompt_id": "0195c1a0-…",
     "ok": true,                      // удалось ли вставить
     "method": "clipboard_paste",     // "clipboard_paste"|"unicode_typing"|"clipboard_fallback"
-    "duplicate": false,              // true, если этот prompt_id уже был вставлен (повторная доставка)
+    "duplicate": false,              // true, если этот prompt_id уже был вставлен (идемпотентность/повторный text; переотправка после реконнекта не делается, D20)
     "error": null                    // строковый код/описание при ok=false
   }
 }
@@ -319,7 +319,7 @@
   }
 }
 ```
-Клиент обязан ответить `text.ack`. Статусы: `delivered` — ack `ok=true`; `failed` — ack `ok=false` или цель офлайн/очередь недоступна (`delivery_error` = `target_offline` или код из ack); `unknown` — нет ack 5 с (предупреждение в лог, вслепую не повторять); `no_target` — цели не было. **Повторная доставка после реконнекта:** при `hello_ok` сервер повторно шлёт `text` для промптов этой цели со статусом `pending|unknown`, созданных не позже `text_resend_window_ms` (10 мин); клиент дедуплицирует по `prompt_id` (уже вставленный текст не вставлять, ответить ack `ok:true, duplicate:true`).
+Клиент обязан ответить `text.ack`. Статусы: `delivered` — ack `ok=true`; `failed` — ack `ok=false` или цель офлайн/очередь недоступна (`delivery_error` = `target_offline` или код из ack); `unknown` — нет ack 5 с (предупреждение в лог, вслепую не повторять); `no_target` — цели не было. **Повторная доставка после реконнекта не выполняется (решение D20):** при `hello_ok` сервер не пересылает старые `text` (ни `pending`, ни `unknown`); клиент может дедуплицировать по `prompt_id` в памяти (без диска) для идемпотентности повторного/дублирующего `text`, отвечая ack `ok:true, duplicate:true`.
 
 ### 2.7 `preview` (необязательный live-текст для UI/экрана шайбы)
 
