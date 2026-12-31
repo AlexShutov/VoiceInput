@@ -1,0 +1,1679 @@
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use tauri::menu::{MenuEvent, MenuId};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+use voiceinput_protocol::msg::{
+    Activation, AudioBeginPayload, AudioEndPayload, AudioEndReason, ButtonAction, ButtonPayload,
+    CancelPayload, CaptureStartPayload, CaptureStopPayload, ErrorPayload, HelloOkPayload,
+    LanguagePayload, PromptStatus, RecordingFinalizedPayload, RecordingStartedPayload,
+    ServerToClient, SourceInfo, SourceKind, StartedReason, StatePayload, StopReason, TargetPayload,
+    TextAckPayload, TextPayload,
+};
+use voiceinput_protocol::PROTOCOL_VERSION;
+
+use crate::activity::{spawn_power_watcher, MacActivityMonitor};
+use crate::archive::{ArchiveSlice, ArchiveUploader};
+use crate::capture::{CaptureController, EngineConfig, EngineEvent};
+use crate::config::{self, ClientConfig};
+use crate::dedup::PromptDedup;
+use crate::hotkey::{
+    HotkeyCaptured, HotkeyEvent, HotkeyRuntimeConfig, HotkeyService, MacHotkeyService,
+};
+use crate::injection::{
+    ClipboardInjector, InjectMethod, InjectOptions, InjectReport, TextInjector,
+};
+use crate::logger;
+use crate::platform_mac;
+use crate::state::{CaptureUi, ClientUiState, ConnectionState, LastTextUi, PromptUi, UiError};
+use crate::strategy::PowerSource;
+use crate::tray::{update_tray, TrayHandles};
+use crate::ws::{
+    preferences_set_message, select_auto_message, select_self_message, set_language_message,
+    ws_task, WsClientHandle,
+};
+
+#[derive(Debug, Clone)]
+struct PromptMeta {
+    prompt_id: String,
+    stream_id: String,
+    source_kind: SourceKind,
+    source_id: String,
+    archive_requested: bool,
+}
+
+#[derive(Debug, Clone)]
+struct PendingStop {
+    stream_id: String,
+    reason: AudioEndReason,
+    deadline: Instant,
+}
+
+#[derive(Debug, Default)]
+struct CaptureRuntime {
+    commands_stream: Option<String>,
+    hotkey_stream: Option<String>,
+    pending_stop: Option<PendingStop>,
+    active_prompt: Option<PromptMeta>,
+    recent_prompts: VecDeque<PromptMeta>,
+    last_stream_id: Option<String>,
+    last_stream_sample: u64,
+    recording_started: Option<Instant>,
+}
+
+impl CaptureRuntime {
+    fn remember_prompt(&mut self, meta: PromptMeta) {
+        if self.recent_prompts.len() >= 16 {
+            self.recent_prompts.pop_front();
+        }
+        self.recent_prompts.push_back(meta);
+    }
+
+    fn prompt_meta(&self, prompt_id: &str) -> Option<PromptMeta> {
+        self.recent_prompts
+            .iter()
+            .rev()
+            .find(|p| p.prompt_id == prompt_id)
+            .cloned()
+    }
+
+    fn clear_stream(&mut self, stream_id: &str) {
+        if self.commands_stream.as_deref() == Some(stream_id) {
+            self.commands_stream = None;
+        }
+        if self.hotkey_stream.as_deref() == Some(stream_id) {
+            self.hotkey_stream = None;
+        }
+        if self
+            .pending_stop
+            .as_ref()
+            .map(|p| p.stream_id == stream_id)
+            .unwrap_or(false)
+        {
+            self.pending_stop = None;
+        }
+    }
+
+    fn has_active_stream(&self) -> bool {
+        self.commands_stream.is_some() || self.hotkey_stream.is_some()
+    }
+}
+
+pub struct BackgroundReceivers {
+    pub ws_cmd_rx: UnboundedReceiver<crate::ws::WsCommand>,
+    pub engine_events_rx: UnboundedReceiver<EngineEvent>,
+    pub hotkey_events_rx: UnboundedReceiver<HotkeyEvent>,
+    pub hotkey_capture_rx: UnboundedReceiver<HotkeyCaptured>,
+    pub power_rx: UnboundedReceiver<PowerSource>,
+}
+
+pub struct AppState {
+    pub cfg_path: PathBuf,
+    pub cfg: RwLock<ClientConfig>,
+    pub ui: RwLock<ClientUiState>,
+    ui_version: AtomicU64,
+    pub app_handle: AppHandle,
+    pub ws: WsClientHandle,
+    connected: AtomicBool,
+    pending_select: AtomicU8,
+    pub capture: CaptureController,
+    runtime: Mutex<CaptureRuntime>,
+    pub hotkey: Mutex<MacHotkeyService>,
+    hotkey_event_tx: UnboundedSender<HotkeyEvent>,
+    pub injector: Arc<dyn TextInjector>,
+    dedup: Mutex<PromptDedup>,
+    uploader: Mutex<ArchiveUploader>,
+    pub activity: Arc<MacActivityMonitor>,
+    inject_lock: tokio::sync::Mutex<()>,
+    tray: Mutex<Option<TrayHandles>>,
+    hud_generation: Arc<AtomicU64>,
+}
+
+impl AppState {
+    pub fn new(
+        app_handle: AppHandle,
+        cfg_path: PathBuf,
+        cfg: ClientConfig,
+        tray: Option<TrayHandles>,
+    ) -> (Arc<Self>, BackgroundReceivers) {
+        let initial_power = platform_mac::current_power_source();
+        let engine_cfg = EngineConfig {
+            capture: crate::capture::CaptureConfig {
+                device: cfg.capture.device_id.clone(),
+                target_sample_rate: voiceinput_protocol::SAMPLE_RATE_HZ,
+                frame_ms: voiceinput_protocol::FRAME_MS,
+                channels_stream: 1,
+                pre_roll_ms: cfg.capture.pre_roll_ms,
+            },
+            warm_policy: crate::strategy::MicWarmPolicy::parse(&cfg.capture.mic_warm_policy),
+            archive_ring_ms: cfg.capture.archive_ring_ms,
+        };
+        let (capture, engine_events_rx) = CaptureController::spawn(engine_cfg, initial_power);
+        let (ws_tx, ws_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (hotkey_event_tx, hotkey_events_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (hotkey_capture_tx, hotkey_capture_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (power_tx, power_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let mut hotkey_service = MacHotkeyService::new(HotkeyRuntimeConfig::from(&cfg.hotkey));
+        hotkey_service.set_capture_sender(hotkey_capture_tx.clone());
+
+        let uploader = ArchiveUploader::new(
+            cfg.server.http_base.clone(),
+            cfg.server.client_token.clone(),
+            cfg.client_id.clone(),
+        );
+        uploader.cleanup_old_cache(Duration::from_secs(3600), 500 * 1024 * 1024);
+
+        let activity = Arc::new(MacActivityMonitor::new());
+        let ui = ClientUiState {
+            language: cfg.language.preferred.clone(),
+            voice_commands: cfg.language.voice_commands_on_builtin_mic,
+            hotkey_label: Some(cfg.hotkey.label.clone()),
+            permissions: crate::permissions::PermissionStatus::current(),
+            ..ClientUiState::default()
+        };
+
+        let state = Arc::new(Self {
+            cfg_path,
+            cfg: RwLock::new(cfg),
+            ui: RwLock::new(ui),
+            ui_version: AtomicU64::new(1),
+            app_handle,
+            ws: WsClientHandle::new(ws_tx),
+            connected: AtomicBool::new(false),
+            pending_select: AtomicU8::new(0),
+            capture,
+            runtime: Mutex::new(CaptureRuntime::default()),
+            hotkey: Mutex::new(hotkey_service),
+            hotkey_event_tx,
+            injector: Arc::new(ClipboardInjector::mac()),
+            dedup: Mutex::new(PromptDedup::default()),
+            uploader: Mutex::new(uploader),
+            activity,
+            inject_lock: tokio::sync::Mutex::new(()),
+            tray: Mutex::new(tray),
+            hud_generation: Arc::new(AtomicU64::new(0)),
+        });
+
+        state.ensure_hotkey_started();
+        spawn_power_watcher(power_tx);
+
+        let receivers = BackgroundReceivers {
+            ws_cmd_rx,
+            engine_events_rx,
+            hotkey_events_rx,
+            hotkey_capture_rx,
+            power_rx,
+        };
+        (state, receivers)
+    }
+
+    pub fn config_snapshot(&self) -> ClientConfig {
+        self.cfg.read().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    pub fn ui_snapshot(&self) -> ClientUiState {
+        self.ui.read().map(|u| u.clone()).unwrap_or_default()
+    }
+
+    pub fn mutate_ui<F: FnOnce(&mut ClientUiState)>(&self, f: F) {
+        if let Ok(mut ui) = self.ui.write() {
+            f(&mut ui);
+        }
+        self.ui_version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn bump_ui(&self) {
+        self.ui_version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn set_activity_unavailable(&self, unavailable: bool) {
+        let current = self
+            .ui
+            .read()
+            .map(|u| u.activity_unavailable)
+            .unwrap_or(false);
+        if current != unavailable {
+            self.mutate_ui(|ui| ui.activity_unavailable = unavailable);
+        }
+    }
+
+    pub fn emit_state_now(&self) {
+        let ui = self.ui_snapshot();
+        let cfg = self.config_snapshot();
+        let _ = self.app_handle.emit("client://state", &ui);
+        self.update_tray(&ui, &cfg);
+    }
+
+    pub fn update_tray(&self, ui: &ClientUiState, cfg: &ClientConfig) {
+        if let Ok(guard) = self.tray.lock() {
+            if let Some(handles) = guard.as_ref() {
+                update_tray(handles, ui, cfg);
+            }
+        }
+    }
+
+    pub fn emit_toast(&self, text: &str) {
+        let _ = self.app_handle.emit("client://toast", text);
+    }
+
+    pub fn emit_hud(&self, text: &str, kind: &str) {
+        let payload = json!({ "text": text, "kind": kind });
+        let _ = self.app_handle.emit_to("hud", "client://hud", payload);
+        let gen = self.hud_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let app = self.app_handle.clone();
+        let generation = Arc::clone(&self.hud_generation);
+        tauri::async_runtime::spawn(async move {
+            let Some(window) = app.get_webview_window("hud") else {
+                return;
+            };
+            if let Ok(Some(monitor)) = window.current_monitor() {
+                let scale = monitor.scale_factor();
+                let width = monitor.size().width as f64 / scale;
+                let _ = window
+                    .set_position(tauri::LogicalPosition::new((width - 360.0).max(0.0), 40.0));
+            }
+            let _ = window.show();
+            tokio::time::sleep(Duration::from_millis(1550)).await;
+            if generation.load(Ordering::Relaxed) == gen {
+                let _ = window.hide();
+            }
+        });
+    }
+
+    pub fn connected(&self) -> bool {
+        self.connected.load(Ordering::Relaxed)
+    }
+
+    pub fn select_self(&self) {
+        logger::info("target.select_self", "ручной выбор этого Mac");
+        if self.connected() {
+            self.ws.send(select_self_message());
+        } else {
+            self.pending_select.store(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn select_auto(&self) {
+        logger::info("target.select_auto", "авто-выбор по активности");
+        if self.connected() {
+            self.ws.send(select_auto_message());
+        } else {
+            self.pending_select.store(2, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_language(&self, language: &str) -> Result<(), String> {
+        if language != "ru" && language != "en" {
+            return Err(format!("язык '{language}' не поддерживается"));
+        }
+        let mut cfg = self.config_snapshot();
+        cfg.language.preferred = language.to_string();
+        let saved = self.save_config_internal(cfg)?;
+        self.mutate_ui(|ui| ui.language = saved.language.preferred.clone());
+        if self.connected() {
+            self.ws.send(set_language_message(language));
+        }
+        Ok(())
+    }
+
+    pub fn set_voice_commands(&self, enabled: bool) -> Result<(), String> {
+        let mut cfg = self.config_snapshot();
+        if cfg.language.voice_commands_on_builtin_mic == enabled {
+            return Ok(());
+        }
+        cfg.language.voice_commands_on_builtin_mic = enabled;
+        let saved = self.save_config_internal(cfg)?;
+        self.mutate_ui(|ui| ui.voice_commands = enabled);
+        if self.connected() {
+            self.ws.send(preferences_set_message(
+                saved.language.voice_commands_on_builtin_mic,
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn save_config(&self, mut new_cfg: ClientConfig) -> Result<ClientConfig, String> {
+        new_cfg = new_cfg.normalized();
+        new_cfg.validate()?;
+        self.save_config_internal(new_cfg)
+    }
+
+    fn save_config_internal(&self, normalized: ClientConfig) -> Result<ClientConfig, String> {
+        let old = self.config_snapshot();
+        config::save_atomic(&self.cfg_path, &normalized)?;
+        if let Ok(mut guard) = self.cfg.write() {
+            *guard = normalized.clone();
+        }
+        if old.server.http_base != normalized.server.http_base
+            || old.server.client_token != normalized.server.client_token
+            || old.client_id != normalized.client_id
+        {
+            if let Ok(mut uploader) = self.uploader.lock() {
+                *uploader = ArchiveUploader::new(
+                    normalized.server.http_base.clone(),
+                    normalized.server.client_token.clone(),
+                    normalized.client_id.clone(),
+                );
+            }
+        }
+        if old.capture != normalized.capture {
+            let engine_cfg = EngineConfig {
+                capture: crate::capture::CaptureConfig {
+                    device: normalized.capture.device_id.clone(),
+                    target_sample_rate: voiceinput_protocol::SAMPLE_RATE_HZ,
+                    frame_ms: voiceinput_protocol::FRAME_MS,
+                    channels_stream: 1,
+                    pre_roll_ms: normalized.capture.pre_roll_ms,
+                },
+                warm_policy: crate::strategy::MicWarmPolicy::parse(
+                    &normalized.capture.mic_warm_policy,
+                ),
+                archive_ring_ms: normalized.capture.archive_ring_ms,
+            };
+            self.capture.configure(engine_cfg);
+        }
+        if old.hotkey != normalized.hotkey {
+            let runtime_cfg = HotkeyRuntimeConfig::from(&normalized.hotkey);
+            if let Ok(mut svc) = self.hotkey.lock() {
+                let _ = svc.update_config(runtime_cfg.clone());
+                if normalized.hotkey.enabled {
+                    if !svc.is_active() {
+                        drop(svc);
+                        self.ensure_hotkey_started();
+                    }
+                } else {
+                    svc.stop();
+                }
+            }
+            self.mutate_ui(|ui| ui.hotkey_label = Some(normalized.hotkey.label.clone()));
+        }
+        if old.language.voice_commands_on_builtin_mic
+            != normalized.language.voice_commands_on_builtin_mic
+        {
+            self.mutate_ui(|ui| {
+                ui.voice_commands = normalized.language.voice_commands_on_builtin_mic;
+            });
+            if self.connected() {
+                self.ws.send(preferences_set_message(
+                    normalized.language.voice_commands_on_builtin_mic,
+                ));
+            }
+        }
+        if old.language.preferred != normalized.language.preferred && self.connected() {
+            self.ws
+                .send(set_language_message(&normalized.language.preferred));
+        }
+        if old.ui.show_in_dock != normalized.ui.show_in_dock {
+            let policy = if normalized.ui.show_in_dock {
+                tauri::ActivationPolicy::Regular
+            } else {
+                tauri::ActivationPolicy::Accessory
+            };
+            let _ = self.app_handle.set_activation_policy(policy);
+        }
+        if old.ui.launch_at_login != normalized.ui.launch_at_login {
+            let autolaunch = self.app_handle.autolaunch();
+            let result = if normalized.ui.launch_at_login {
+                autolaunch.enable()
+            } else {
+                autolaunch.disable()
+            };
+            if let Err(err) = result {
+                logger::warn("autostart.update", format!("error={err}"));
+            }
+        }
+        if old.logging.level != normalized.logging.level {
+            logger::set_level(&normalized.logging.level);
+        }
+        logger::info(
+            "config.saved",
+            format!(
+                "name={} ws_url={} token={} hotkey={} capture={} dock={}",
+                normalized.name,
+                normalized.server.ws_url,
+                config::redact_token(&normalized.server.client_token),
+                normalized.hotkey.label,
+                normalized.capture.mic_warm_policy,
+                normalized.ui.show_in_dock
+            ),
+        );
+        let _ = self.app_handle.emit("client://config", &normalized);
+        self.bump_ui();
+        Ok(normalized)
+    }
+
+    pub fn ensure_hotkey_started(&self) {
+        let cfg = self.config_snapshot();
+        if !cfg.hotkey.enabled {
+            return;
+        }
+        let ok = self.hotkey.lock().map(|s| s.is_active()).unwrap_or(false);
+        if ok {
+            return;
+        }
+        let permissions = crate::permissions::PermissionStatus::current();
+        if !permissions.accessibility && !permissions.input_monitoring {
+            logger::debug(
+                "hotkey.wait_permission",
+                "нет Accessibility/Input Monitoring",
+            );
+            return;
+        }
+        let tx = self.hotkey_event_tx.clone();
+        let last_input = self.activity.last_input_handle();
+        if let Ok(mut svc) = self.hotkey.lock() {
+            match svc.start_with_capture(tx, last_input) {
+                Ok(()) => logger::info("hotkey.active", "хоткей запущен"),
+                Err(err) => logger::warn("hotkey.start_failed", err.to_string()),
+            }
+        }
+    }
+
+    pub fn begin_hotkey_capture(&self) -> Result<(), String> {
+        self.ensure_hotkey_started();
+        if let Ok(mut svc) = self.hotkey.lock() {
+            return svc.begin_capture().map_err(|e| e.to_string());
+        }
+        Err("сервис хоткея недоступен".to_string())
+    }
+
+    pub fn handle_hotkey_captured(&self, captured: HotkeyCaptured) {
+        let mut cfg = self.config_snapshot();
+        cfg.hotkey.keycode = captured.keycode;
+        cfg.hotkey.is_modifier = captured.is_modifier;
+        cfg.hotkey.side = captured.side.clone();
+        cfg.hotkey.label = captured.label.clone();
+        cfg.hotkey.modifiers = captured.modifiers;
+        match self.save_config(cfg) {
+            Ok(saved) => {
+                logger::info(
+                    "hotkey.captured",
+                    format!(
+                        "keycode={} label={} modifier={}",
+                        saved.hotkey.keycode, saved.hotkey.label, saved.hotkey.is_modifier
+                    ),
+                );
+                let payload = json!({
+                    "keycode": captured.keycode,
+                    "is_modifier": captured.is_modifier,
+                    "side": captured.side,
+                    "label": captured.label,
+                });
+                let _ = self.app_handle.emit("client://hotkey_captured", payload);
+                self.emit_toast(&format!("Хоткей: {}", saved.hotkey.label));
+            }
+            Err(err) => logger::warn("hotkey.capture_save_failed", err),
+        }
+    }
+
+    pub fn handle_hotkey_event(&self, event: HotkeyEvent) {
+        match event {
+            HotkeyEvent::Start { press_id, via_hold } => self.hotkey_start(press_id, via_hold),
+            HotkeyEvent::Stop {
+                press_id,
+                hold_ms,
+                via_hold,
+            } => self.hotkey_stop(press_id, hold_ms, via_hold),
+            HotkeyEvent::Cancel => self.hotkey_cancel(),
+        }
+    }
+
+    fn hotkey_start(&self, press_id: u32, via_hold: bool) {
+        let (commands_stream, hotkey_stream) = {
+            let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                runtime.commands_stream.clone(),
+                runtime.hotkey_stream.clone(),
+            )
+        };
+        if commands_stream.is_some() {
+            let action = if via_hold {
+                ButtonAction::Down
+            } else {
+                ButtonAction::Tap
+            };
+            let payload = ButtonPayload {
+                action,
+                press_id: Some(press_id),
+                hold_ms: if via_hold { None } else { Some(0) },
+            };
+            self.ws
+                .send(voiceinput_protocol::msg::ClientToServer::Button(payload));
+            logger::info(
+                "hotkey.button",
+                format!(
+                    "action={} press_id={press_id}",
+                    if via_hold { "down" } else { "tap" }
+                ),
+            );
+            return;
+        }
+        if hotkey_stream.is_some() {
+            return;
+        }
+        if !self.connected() {
+            self.emit_toast("Сервер недоступен");
+            self.emit_hud("Сервер недоступен", "");
+            return;
+        }
+        let cfg = self.config_snapshot();
+        let stream_id = uuid::Uuid::new_v4().to_string();
+        {
+            let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            runtime.hotkey_stream = Some(stream_id.clone());
+            runtime.last_stream_id = Some(stream_id.clone());
+            runtime.last_stream_sample = 0;
+        }
+        self.mutate_ui(|ui| ui.capture = CaptureUi::PromptRecording);
+        let frame_ms = voiceinput_protocol::FRAME_MS;
+        self.capture.start_stream(
+            stream_id.clone(),
+            Activation::Hotkey,
+            cfg.capture.pre_roll_ms,
+            frame_ms,
+        );
+        logger::info(
+            "hotkey.start",
+            format!(
+                "stream_id={stream_id} via={}",
+                if via_hold { "hold" } else { "tap" }
+            ),
+        );
+    }
+
+    fn hotkey_stop(&self, press_id: u32, hold_ms: u32, via_hold: bool) {
+        let (commands_stream, hotkey_stream) = {
+            let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                runtime.commands_stream.clone(),
+                runtime.hotkey_stream.clone(),
+            )
+        };
+        if commands_stream.is_some() {
+            let action = if via_hold {
+                ButtonAction::Up
+            } else {
+                ButtonAction::Tap
+            };
+            let payload = ButtonPayload {
+                action,
+                press_id: Some(press_id),
+                hold_ms: Some(hold_ms),
+            };
+            self.ws
+                .send(voiceinput_protocol::msg::ClientToServer::Button(payload));
+            logger::info(
+                "hotkey.button",
+                format!(
+                    "action={} press_id={press_id} hold_ms={hold_ms}",
+                    if via_hold { "up" } else { "tap" }
+                ),
+            );
+            return;
+        }
+        if let Some(stream_id) = hotkey_stream {
+            {
+                let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.hotkey_stream = None;
+            }
+            self.capture
+                .stop_stream(Some(stream_id.clone()), AudioEndReason::HotkeyReleased);
+            logger::info(
+                "hotkey.stop",
+                format!("stream_id={stream_id} hold_ms={hold_ms}"),
+            );
+        }
+    }
+
+    fn hotkey_cancel(&self) {
+        let (commands_stream, hotkey_stream, prompt_id) = {
+            let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                runtime.commands_stream.clone(),
+                runtime.hotkey_stream.clone(),
+                runtime.active_prompt.as_ref().map(|p| p.prompt_id.clone()),
+            )
+        };
+        let payload = CancelPayload { prompt_id };
+        self.ws
+            .send(voiceinput_protocol::msg::ClientToServer::Cancel(payload));
+        logger::info(
+            "hotkey.cancel",
+            format!(
+                "commands={} hotkey={}",
+                commands_stream.is_some(),
+                hotkey_stream.is_some()
+            ),
+        );
+        if let Some(stream_id) = hotkey_stream {
+            {
+                let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.hotkey_stream = None;
+                runtime.recording_started = None;
+            }
+            self.capture
+                .stop_stream(Some(stream_id), AudioEndReason::Cancelled);
+            self.mutate_ui(|ui| ui.capture = CaptureUi::Off);
+        }
+    }
+
+    pub fn on_ws_disconnected(&self) {
+        self.connected.store(false, Ordering::Relaxed);
+        let active = {
+            let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let had = runtime.has_active_stream();
+            runtime.commands_stream = None;
+            runtime.hotkey_stream = None;
+            runtime.pending_stop = None;
+            runtime.recording_started = None;
+            had
+        };
+        if active {
+            self.capture.stop_stream(None, AudioEndReason::Error);
+            self.mutate_ui(|ui| ui.capture = CaptureUi::Off);
+        }
+        if let Ok(svc) = self.hotkey.lock() {
+            let _ = svc.force_reset_recording();
+        }
+        logger::info("ws.disconnected", "соединение потеряно");
+    }
+
+    pub fn engine_config_from(&self) -> EngineConfig {
+        let cfg = self.config_snapshot();
+        EngineConfig {
+            capture: crate::capture::CaptureConfig {
+                device: cfg.capture.device_id.clone(),
+                target_sample_rate: voiceinput_protocol::SAMPLE_RATE_HZ,
+                frame_ms: voiceinput_protocol::FRAME_MS,
+                channels_stream: 1,
+                pre_roll_ms: cfg.capture.pre_roll_ms,
+            },
+            warm_policy: crate::strategy::MicWarmPolicy::parse(&cfg.capture.mic_warm_policy),
+            archive_ring_ms: cfg.capture.archive_ring_ms,
+        }
+    }
+
+    pub fn uploader(&self) -> ArchiveUploader {
+        self.uploader.lock().map(|u| u.clone()).unwrap_or_else(|_| {
+            let cfg = self.config_snapshot();
+            ArchiveUploader::new(cfg.server.http_base, cfg.server.client_token, cfg.client_id)
+        })
+    }
+
+    pub async fn shutdown(&self) {
+        let active = self
+            .runtime
+            .lock()
+            .map(|r| r.has_active_stream())
+            .unwrap_or(false);
+        if active {
+            self.capture
+                .stop_stream(None, AudioEndReason::ServerRequest);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        self.ws.shutdown();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        self.capture.shutdown();
+        logger::info("app.shutdown", "клиент завершает работу");
+    }
+}
+
+pub fn spawn_background_tasks(state: Arc<AppState>, mut rx: BackgroundReceivers) {
+    platform_mac::start_focus_tracker();
+    let ws_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        ws_task(ws_state, rx.ws_cmd_rx).await;
+    });
+    let engine_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.engine_events_rx.recv().await {
+            handle_engine_event(&engine_state, event);
+        }
+    });
+    let hotkey_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.hotkey_events_rx.recv().await {
+            hotkey_state.handle_hotkey_event(event);
+        }
+    });
+    let capture_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        while let Some(captured) = rx.hotkey_capture_rx.recv().await {
+            capture_state.handle_hotkey_captured(captured);
+        }
+    });
+    let power_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        while let Some(power) = rx.power_rx.recv().await {
+            power_state.capture.power_change(power);
+        }
+    });
+    let house_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        housekeeping_task(house_state).await;
+    });
+}
+
+fn handle_engine_event(state: &Arc<AppState>, event: EngineEvent) {
+    match event {
+        EngineEvent::StreamStarted {
+            stream_id,
+            activation,
+            pre_roll_ms,
+            native_sample_rate,
+            native_channels,
+        } => {
+            let cfg = state.config_snapshot();
+            let started_reason = match activation {
+                Activation::Commands => StartedReason::ServerRequest,
+                Activation::Button => StartedReason::Button,
+                Activation::Hotkey => StartedReason::Hotkey,
+            };
+            let payload = AudioBeginPayload {
+                stream_id: stream_id.clone(),
+                activation,
+                started_reason: Some(started_reason),
+                channels: 1,
+                sample_rate: 16_000,
+                frame_ms: 20,
+                pre_roll_ms: Some(pre_roll_ms),
+                resume_of_stream_id: None,
+                language_hint: Some(cfg.language.preferred.clone()),
+            };
+            state
+                .ws
+                .send(voiceinput_protocol::msg::ClientToServer::AudioBegin(
+                    payload,
+                ));
+            logger::info(
+                "capture.audio_begin",
+                format!(
+                    "stream_id={stream_id} activation={} pre_roll_ms={pre_roll_ms} native={native_sample_rate}Hz/{}ch",
+                    match activation {
+                        Activation::Commands => "commands",
+                        Activation::Button => "button",
+                        Activation::Hotkey => "hotkey",
+                    },
+                    native_channels
+                ),
+            );
+        }
+        EngineEvent::Frame {
+            stream_id,
+            info,
+            bytes,
+        } => {
+            {
+                let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                if runtime.commands_stream.as_deref() == Some(stream_id.as_str())
+                    || runtime.hotkey_stream.as_deref() == Some(stream_id.as_str())
+                    || runtime.last_stream_id.as_deref() == Some(stream_id.as_str())
+                {
+                    runtime.last_stream_id = Some(stream_id.clone());
+                    runtime.last_stream_sample = info.first_sample + info.samples as u64;
+                }
+            }
+            if !state.ws.send_binary(bytes) {
+                logger::debug("capture.frame_send", "канал WS недоступен");
+            }
+        }
+        EngineEvent::StreamEnded {
+            stream_id,
+            reason,
+            frames,
+        } => {
+            state
+                .ws
+                .send(voiceinput_protocol::msg::ClientToServer::AudioEnd(
+                    AudioEndPayload {
+                        stream_id: stream_id.clone(),
+                        reason,
+                    },
+                ));
+            let mut ui_off = false;
+            {
+                let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.clear_stream(&stream_id);
+                if !runtime.has_active_stream() {
+                    ui_off = true;
+                }
+            }
+            if ui_off {
+                state.mutate_ui(|ui| ui.capture = CaptureUi::Off);
+            } else {
+                state.bump_ui();
+            }
+            logger::info(
+                "capture.audio_end",
+                format!("stream_id={stream_id} reason={reason:?} frames={frames}"),
+            );
+        }
+        EngineEvent::Error {
+            code,
+            message,
+            stream_id,
+        } => {
+            logger::warn(
+                "capture.error",
+                format!(
+                    "code={code} stream_id={} message={message}",
+                    stream_id.as_deref().unwrap_or("-")
+                ),
+            );
+            if let Some(sid) = &stream_id {
+                let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.clear_stream(sid);
+                if !runtime.has_active_stream() {
+                    state.mutate_ui(|ui| ui.capture = CaptureUi::Off);
+                }
+            }
+            state.mutate_ui(|ui| {
+                ui.last_error = Some(UiError {
+                    code: code.clone(),
+                    message: message.clone(),
+                });
+            });
+            let details = match &stream_id {
+                Some(sid) => json!({ "stream_id": sid }),
+                None => json!({}),
+            };
+            state.ws.send_error(&code, message.clone(), details);
+            if code == "mic_unavailable" {
+                state.emit_toast(&format!("Микрофон недоступен: {message}"));
+                state.emit_hud("Микрофон недоступен", "");
+            }
+        }
+        EngineEvent::MicOpened { .. } | EngineEvent::MicClosed => {}
+    }
+}
+
+pub async fn handle_server_message(state: Arc<AppState>, msg: ServerToClient) {
+    match msg {
+        ServerToClient::HelloOk(payload) => handle_hello_ok(&state, payload).await,
+        ServerToClient::Target(payload) => handle_target(&state, payload),
+        ServerToClient::State(payload) => handle_state(&state, payload),
+        ServerToClient::RecordingStarted(payload) => handle_recording_started(&state, payload),
+        ServerToClient::RecordingFinalized(payload) => {
+            handle_recording_finalized(&state, payload).await
+        }
+        ServerToClient::Text(payload) => handle_text(&state, payload).await,
+        ServerToClient::Preview(payload) => {
+            logger::debug(
+                "ws.preview",
+                format!(
+                    "prompt_id={} len={}",
+                    payload.prompt_id,
+                    payload.text.chars().count()
+                ),
+            );
+        }
+        ServerToClient::CaptureStart(payload) => handle_capture_start(&state, payload),
+        ServerToClient::CaptureStop(payload) => handle_capture_stop(&state, payload),
+        ServerToClient::Language(payload) => handle_language(&state, payload),
+        ServerToClient::Error(payload) => handle_error(&state, payload),
+        ServerToClient::Pong(_) => {}
+    }
+}
+
+async fn handle_hello_ok(state: &Arc<AppState>, payload: HelloOkPayload) {
+    state.connected.store(true, Ordering::Relaxed);
+    let cfg = state.config_snapshot();
+    let is_target = payload
+        .target
+        .as_ref()
+        .and_then(|t| t.client_id.as_deref())
+        .map(|id| id == cfg.client_id.as_str())
+        .unwrap_or(false);
+    let active_prompt = payload.active_prompt_id.clone().map(|prompt_id| PromptUi {
+        prompt_id,
+        started_at_ms: None,
+        elapsed_ms: None,
+    });
+    state.mutate_ui(|ui| {
+        ui.connection = ConnectionState::Connected;
+        ui.protocol_version = payload.protocol_version.or(Some(PROTOCOL_VERSION));
+        ui.hub_state = payload.state;
+        ui.language = payload.language.clone();
+        ui.allowed_languages = payload.allowed_languages.clone();
+        ui.target = payload.target.clone();
+        ui.is_target = is_target;
+        ui.source = payload.source.clone();
+        ui.active_prompt = active_prompt;
+        ui.voice_commands = cfg.language.voice_commands_on_builtin_mic;
+        ui.permissions = crate::permissions::PermissionStatus::current();
+    });
+    logger::info(
+        "ws.hello_ok",
+        format!(
+            "state={:?} language={} target_self={} session={}",
+            payload.state, payload.language, is_target, payload.session_id
+        ),
+    );
+    let pending = state.pending_select.swap(0, Ordering::Relaxed);
+    if pending == 1 {
+        state.ws.send(select_self_message());
+    } else if pending == 2 {
+        state.ws.send(select_auto_message());
+    }
+    spawn_server_version_check(Arc::clone(state));
+}
+
+fn spawn_server_version_check(state: Arc<AppState>) {
+    let cfg = state.config_snapshot();
+    tauri::async_runtime::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let url = format!("{}/health", cfg.server.http_base.trim_end_matches('/'));
+        if let Ok(resp) = client.get(url).send().await {
+            if let Ok(value) = resp.json::<serde_json::Value>().await {
+                if let Some(version) = value.get("version").and_then(|v| v.as_str()) {
+                    let version = version.to_string();
+                    state.mutate_ui(|ui| ui.server_version = Some(version));
+                }
+            }
+        }
+    });
+}
+
+fn handle_target(state: &Arc<AppState>, payload: TargetPayload) {
+    let cfg = state.config_snapshot();
+    let is_target = payload
+        .target
+        .client_id
+        .as_deref()
+        .map(|id| id == cfg.client_id.as_str())
+        .unwrap_or(false);
+    let source = if payload.target.source_kind.is_some() && payload.target.source_id.is_some() {
+        Some(SourceInfo {
+            kind: payload.target.source_kind.unwrap_or(SourceKind::MacMic),
+            id: payload.target.source_id.clone().unwrap_or_default(),
+            online: true,
+            zone: payload.target.zone.clone(),
+        })
+    } else {
+        None
+    };
+    state.mutate_ui(|ui| {
+        ui.target = Some(payload.target.clone());
+        ui.is_target = is_target;
+        if source.is_some() {
+            ui.source = source;
+        }
+    });
+    let ui = state.ui_snapshot();
+    let (target_line, _) = crate::state::menu_status_lines(&ui, None);
+    state.emit_hud(&target_line, "");
+    logger::info(
+        "ws.target",
+        format!(
+            "mode={:?} is_target={} source={:?} reason={}",
+            payload.target.mode, is_target, payload.target.source_kind, payload.changed_reason
+        ),
+    );
+}
+
+fn handle_state(state: &Arc<AppState>, payload: StatePayload) {
+    let prompt_id = payload.prompt_id.clone();
+    let is_recording = payload.state == voiceinput_protocol::msg::HubState::Recording;
+    let source = match (payload.source_kind, payload.source_id.clone()) {
+        (Some(kind), Some(id)) => Some(SourceInfo {
+            kind,
+            id,
+            online: true,
+            zone: payload.zone.clone(),
+        }),
+        _ => None,
+    };
+    {
+        let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if is_recording && runtime.recording_started.is_none() {
+            runtime.recording_started = Some(Instant::now());
+        }
+        if !is_recording && payload.state != voiceinput_protocol::msg::HubState::Processing {
+            runtime.recording_started = None;
+        }
+    }
+    state.mutate_ui(|ui| {
+        ui.hub_state = payload.state;
+        ui.language = payload.language.clone();
+        if let Some(src) = source {
+            ui.source = Some(src);
+        }
+        match &prompt_id {
+            Some(id) => {
+                let started = ui
+                    .active_prompt
+                    .as_ref()
+                    .filter(|p| &p.prompt_id == id)
+                    .and_then(|p| p.started_at_ms);
+                ui.active_prompt = Some(PromptUi {
+                    prompt_id: id.clone(),
+                    started_at_ms: started,
+                    elapsed_ms: ui.recording_elapsed_ms,
+                });
+            }
+            None => {
+                if !matches!(
+                    payload.state,
+                    voiceinput_protocol::msg::HubState::Recording
+                        | voiceinput_protocol::msg::HubState::Processing
+                ) {
+                    ui.active_prompt = None;
+                    ui.recording_elapsed_ms = None;
+                }
+            }
+        }
+    });
+}
+
+fn handle_recording_started(state: &Arc<AppState>, payload: RecordingStartedPayload) {
+    let meta = PromptMeta {
+        prompt_id: payload.prompt_id.clone(),
+        stream_id: payload.stream_id.clone(),
+        source_kind: payload.source_kind,
+        source_id: payload.source_id.clone(),
+        archive_requested: payload.archive_upload_requested,
+    };
+    {
+        let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        runtime.active_prompt = Some(meta.clone());
+        runtime.remember_prompt(meta);
+        runtime.recording_started = Some(Instant::now());
+    }
+    let cfg = state.config_snapshot();
+    let is_ours_fresh = payload.source_kind == SourceKind::MacMic
+        && payload.source_id == cfg.client_id
+        && state
+            .runtime
+            .lock()
+            .map(|r| r.hotkey_stream.as_deref() == Some(payload.stream_id.as_str()))
+            .unwrap_or(false);
+    state.mutate_ui(|ui| {
+        ui.hub_state = voiceinput_protocol::msg::HubState::Recording;
+        ui.active_prompt = Some(PromptUi {
+            prompt_id: payload.prompt_id.clone(),
+            started_at_ms: Some(payload.started_at_ms),
+            elapsed_ms: Some(0),
+        });
+        ui.recording_elapsed_ms = Some(0);
+        if is_ours_fresh {
+            ui.capture = CaptureUi::PromptRecording;
+        }
+    });
+    logger::info(
+        "recording.started",
+        format!(
+            "prompt_id={} stream_id={} source={} archive={}",
+            payload.prompt_id,
+            payload.stream_id,
+            payload.source_kind.wire(),
+            payload.archive_upload_requested
+        ),
+    );
+}
+
+async fn handle_recording_finalized(state: &Arc<AppState>, payload: RecordingFinalizedPayload) {
+    let cfg = state.config_snapshot();
+    let meta = {
+        let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let meta = runtime.prompt_meta(&payload.prompt_id);
+        if runtime
+            .active_prompt
+            .as_ref()
+            .map(|p| p.prompt_id == payload.prompt_id)
+            .unwrap_or(false)
+        {
+            runtime.active_prompt = None;
+        }
+        runtime.recording_started = None;
+        let pending = runtime.pending_stop.clone();
+        let stop_now = pending
+            .as_ref()
+            .filter(|p| p.stream_id == payload.stream_id)
+            .cloned();
+        if let Some(stop) = stop_now.as_ref() {
+            runtime.pending_stop = None;
+            runtime.clear_stream(&stop.stream_id);
+        }
+        let fallback_sample =
+            if runtime.last_stream_id.as_deref() == Some(payload.stream_id.as_str()) {
+                runtime.last_stream_sample
+            } else {
+                0
+            };
+        (meta, stop_now, fallback_sample)
+    };
+    let (meta, stop_now, fallback_sample) = meta;
+    if let Some(stop) = stop_now {
+        state
+            .capture
+            .stop_stream(Some(stop.stream_id.clone()), stop.reason);
+    }
+    let capture_ui = {
+        let runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if runtime.commands_stream.is_some() {
+            CaptureUi::CommandsStreaming
+        } else if runtime.hotkey_stream.is_some() {
+            CaptureUi::PromptRecording
+        } else {
+            CaptureUi::Off
+        }
+    };
+    state.mutate_ui(|ui| {
+        if ui
+            .active_prompt
+            .as_ref()
+            .map(|p| p.prompt_id == payload.prompt_id)
+            .unwrap_or(false)
+        {
+            ui.active_prompt = None;
+        }
+        ui.recording_elapsed_ms = None;
+        ui.capture = capture_ui;
+    });
+    logger::info(
+        "recording.finalized",
+        format!(
+            "prompt_id={} status={} duration_ms={} delivery={}",
+            payload.prompt_id,
+            voiceinput_protocol::msg::prompt_status_str(payload.status),
+            payload.duration_ms,
+            voiceinput_protocol::msg::delivery_status_str(payload.delivery_status)
+        ),
+    );
+
+    if payload.status != PromptStatus::Ready {
+        return;
+    }
+    let Some(meta) = meta else {
+        return;
+    };
+    let ours = meta.source_kind == SourceKind::MacMic && meta.source_id == cfg.client_id;
+    if !ours
+        || !meta.archive_requested
+        || !cfg.capture.archive_upload_enabled
+        || !payload.archive_upload_expected
+    {
+        return;
+    }
+    let (start, end) = match (payload.record_start_sample, payload.record_end_sample) {
+        (Some(s), Some(e)) if e > s => (s, e),
+        _ => {
+            let end_samples = payload.duration_ms.saturating_mul(16);
+            let end = fallback_sample.max(end_samples);
+            let start = end.saturating_sub(end_samples);
+            logger::warn(
+                "archive.bounds_fallback",
+                format!("prompt_id={} start={start} end={end}", payload.prompt_id),
+            );
+            (start, end)
+        }
+    };
+    let upload_state = Arc::clone(state);
+    let prompt_id = payload.prompt_id.clone();
+    tauri::async_runtime::spawn(async move {
+        archive_upload_task(upload_state, prompt_id, start, end).await;
+    });
+}
+
+async fn archive_upload_task(state: Arc<AppState>, prompt_id: String, start: u64, end: u64) {
+    let slice: Result<ArchiveSlice, _> = state.capture.snapshot_archive(start, end);
+    let slice = match slice {
+        Ok(slice) => slice,
+        Err(err) => {
+            logger::warn(
+                "archive.slice_missing",
+                format!("prompt_id={prompt_id} start={start} end={end} error={err}; загружаем доступный остаток кольца"),
+            );
+            match state.capture.snapshot_available_archive() {
+                Ok(fallback) => fallback,
+                Err(fallback_err) => {
+                    logger::warn(
+                        "archive.upload_skipped",
+                        format!("prompt_id={prompt_id} error={fallback_err}"),
+                    );
+                    return;
+                }
+            }
+        }
+    };
+    let uploader = state.uploader();
+    match uploader.upload_flac(&prompt_id, slice).await {
+        Ok(result) => {
+            logger::info(
+                "archive.uploaded",
+                format!(
+                    "prompt_id={prompt_id} status={} bytes={} mismatch={} attempts={}",
+                    result.status_code, result.size_bytes, result.archive_mismatch, result.attempts
+                ),
+            );
+        }
+        Err(err) => {
+            logger::warn(
+                "archive.upload_failed",
+                format!("prompt_id={prompt_id} error={err}"),
+            );
+        }
+    }
+}
+
+async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
+    let cfg = state.config_snapshot();
+    let duplicate = state
+        .dedup
+        .lock()
+        .map(|mut d| d.seen_before(&payload.prompt_id))
+        .unwrap_or(false);
+    let configured_method = InjectMethod::parse(&cfg.injection.method);
+    if duplicate {
+        logger::info("text.duplicate", format!("prompt_id={}", payload.prompt_id));
+        let ack = TextAckPayload {
+            prompt_id: payload.prompt_id.clone(),
+            ok: true,
+            method: Some(configured_method.as_str().to_string()),
+            duplicate: Some(true),
+            error: None,
+        };
+        state
+            .ws
+            .send(voiceinput_protocol::msg::ClientToServer::TextAck(ack));
+        return;
+    }
+    if !payload.inject {
+        logger::info(
+            "text.no_inject",
+            format!(
+                "prompt_id={} len={}",
+                payload.prompt_id,
+                payload.text.chars().count()
+            ),
+        );
+        let ack = TextAckPayload {
+            prompt_id: payload.prompt_id.clone(),
+            ok: true,
+            method: Some(configured_method.as_str().to_string()),
+            duplicate: Some(false),
+            error: None,
+        };
+        state
+            .ws
+            .send(voiceinput_protocol::msg::ClientToServer::TextAck(ack));
+        state.mutate_ui(|ui| {
+            ui.last_text = Some(LastTextUi {
+                prompt_id: payload.prompt_id.clone(),
+                text: payload.text.clone(),
+                delivery: "shown".to_string(),
+                error: None,
+            });
+        });
+        return;
+    }
+    let opts = InjectOptions {
+        method: configured_method,
+        restore_clipboard: cfg.injection.restore_clipboard,
+        restore_delay_ms: cfg.injection.restore_delay_ms,
+        unicode_char_delay_ms: cfg.injection.unicode_char_delay_ms,
+    };
+    if cfg.logging.log_transcripts {
+        logger::debug(
+            "text.inject",
+            format!(
+                "prompt_id={} len={}",
+                payload.prompt_id,
+                payload.text.chars().count()
+            ),
+        );
+    }
+    let injector = Arc::clone(&state.injector);
+    let text = payload.text.clone();
+    let _guard = state.inject_lock.lock().await;
+    let report = match tokio::task::spawn_blocking(move || injector.inject(&text, &opts)).await {
+        Ok(report) => report,
+        Err(err) => InjectReport {
+            ok: false,
+            method_used: "clipboard_fallback".to_string(),
+            error: Some(format!("injection_task_failed: {err}")),
+        },
+    };
+    let ack = TextAckPayload {
+        prompt_id: payload.prompt_id.clone(),
+        ok: report.ok,
+        method: Some(report.method_used.clone()),
+        duplicate: Some(false),
+        error: report.error.clone(),
+    };
+    state
+        .ws
+        .send(voiceinput_protocol::msg::ClientToServer::TextAck(ack));
+    state.mutate_ui(|ui| {
+        ui.last_text = Some(LastTextUi {
+            prompt_id: payload.prompt_id.clone(),
+            text: payload.text.clone(),
+            delivery: if report.ok { "delivered" } else { "failed" }.to_string(),
+            error: report.error.clone(),
+        });
+    });
+    if report.ok {
+        logger::info(
+            "text.delivered",
+            format!(
+                "prompt_id={} method={}",
+                payload.prompt_id, report.method_used
+            ),
+        );
+    } else {
+        logger::warn(
+            "text.delivery_failed",
+            format!(
+                "prompt_id={} method={} error={}",
+                payload.prompt_id,
+                report.method_used,
+                report.error.as_deref().unwrap_or("-")
+            ),
+        );
+        state.emit_toast("Текст скопирован в буфер — нажмите Cmd+V");
+        state.emit_hud("Текст скопирован в буфер — нажмите Cmd+V", "");
+    }
+}
+
+fn handle_capture_start(state: &Arc<AppState>, payload: CaptureStartPayload) {
+    if !matches!(payload.activation, Activation::Commands) {
+        logger::warn(
+            "capture.start_unexpected_activation",
+            format!("activation={:?}", payload.activation),
+        );
+    }
+    let old_stream = {
+        let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let old = runtime.commands_stream.clone();
+        runtime.commands_stream = Some(payload.stream_id.clone());
+        runtime.last_stream_id = Some(payload.stream_id.clone());
+        runtime.last_stream_sample = 0;
+        runtime.pending_stop = None;
+        old
+    };
+    if let Some(old) = old_stream {
+        if old != payload.stream_id {
+            state
+                .capture
+                .stop_stream(Some(old), AudioEndReason::TargetChanged);
+        }
+    }
+    state.mutate_ui(|ui| ui.capture = CaptureUi::CommandsStreaming);
+    state.capture.start_stream(
+        payload.stream_id.clone(),
+        Activation::Commands,
+        payload.pre_roll_ms,
+        payload.frame_ms,
+    );
+    logger::info(
+        "capture.start",
+        format!(
+            "stream_id={} pre_roll_ms={} rate={} frame_ms={}",
+            payload.stream_id, payload.pre_roll_ms, payload.sample_rate, payload.frame_ms
+        ),
+    );
+}
+
+fn map_stop_reason(reason: StopReason) -> AudioEndReason {
+    match reason {
+        StopReason::TargetChanged | StopReason::PuckPriority => AudioEndReason::TargetChanged,
+        StopReason::CommandsDisabled | StopReason::ServerShutdown => AudioEndReason::ServerRequest,
+        StopReason::Muted => AudioEndReason::Muted,
+        StopReason::Error => AudioEndReason::Error,
+    }
+}
+
+fn handle_capture_stop(state: &Arc<AppState>, payload: CaptureStopPayload) {
+    let mapped = map_stop_reason(payload.reason);
+    let recording_on_stream = {
+        let runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        runtime
+            .active_prompt
+            .as_ref()
+            .map(|p| p.stream_id == payload.stream_id)
+            .unwrap_or(false)
+    };
+    if recording_on_stream {
+        let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        runtime.pending_stop = Some(PendingStop {
+            stream_id: payload.stream_id.clone(),
+            reason: mapped,
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        logger::info(
+            "capture.stop_deferred",
+            format!(
+                "stream_id={} reason={:?}",
+                payload.stream_id, payload.reason
+            ),
+        );
+        return;
+    }
+    {
+        let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        runtime.clear_stream(&payload.stream_id);
+    }
+    state
+        .capture
+        .stop_stream(Some(payload.stream_id.clone()), mapped);
+    let ui_off = state
+        .runtime
+        .lock()
+        .map(|r| !r.has_active_stream())
+        .unwrap_or(true);
+    if ui_off {
+        state.mutate_ui(|ui| ui.capture = CaptureUi::Off);
+    }
+    logger::info(
+        "capture.stop",
+        format!(
+            "stream_id={} reason={:?}",
+            payload.stream_id, payload.reason
+        ),
+    );
+}
+
+fn handle_language(state: &Arc<AppState>, payload: LanguagePayload) {
+    state.mutate_ui(|ui| {
+        ui.language = payload.language.clone();
+        ui.allowed_languages = payload.allowed.clone();
+    });
+    logger::info(
+        "ws.language",
+        format!(
+            "language={} allowed={:?}",
+            payload.language, payload.allowed
+        ),
+    );
+}
+
+fn handle_error(state: &Arc<AppState>, payload: ErrorPayload) {
+    logger::warn(
+        "ws.error",
+        format!("code={} message={}", payload.code, payload.message),
+    );
+    state.mutate_ui(|ui| {
+        ui.last_error = Some(UiError {
+            code: payload.code.clone(),
+            message: payload.message.clone(),
+        });
+    });
+    if payload.code == "conflict" {
+        state.emit_toast("Занято");
+        state.emit_hud("Занято", "");
+        let hotkey_stream = {
+            let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let stream = runtime.hotkey_stream.take();
+            runtime.recording_started = None;
+            stream
+        };
+        if let Some(stream_id) = hotkey_stream {
+            state
+                .capture
+                .stop_stream(Some(stream_id), AudioEndReason::Cancelled);
+            state.mutate_ui(|ui| ui.capture = CaptureUi::Off);
+        }
+        if let Ok(svc) = state.hotkey.lock() {
+            let _ = svc.force_reset_recording();
+        }
+    } else {
+        state.emit_toast(&format!("{}: {}", payload.code, payload.message));
+    }
+}
+
+async fn housekeeping_task(state: Arc<AppState>) {
+    let mut ticker = tokio::time::interval(Duration::from_millis(100));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut emitted_version = 0u64;
+    let mut last_retry = Instant::now() - Duration::from_secs(10);
+    loop {
+        ticker.tick().await;
+        // дедлайн отложенной остановки commands-потока (5 с после recording.finalized)
+        let expired = {
+            let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let expired = runtime
+                .pending_stop
+                .as_ref()
+                .map(|p| Instant::now() >= p.deadline)
+                .unwrap_or(false);
+            if expired {
+                runtime.pending_stop.take()
+            } else {
+                None
+            }
+        };
+        if let Some(stop) = expired {
+            {
+                let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.clear_stream(&stop.stream_id);
+            }
+            state
+                .capture
+                .stop_stream(Some(stop.stream_id.clone()), stop.reason);
+            logger::warn(
+                "capture.stop_deadline",
+                format!("stream_id={}", stop.stream_id),
+            );
+            let ui_off = state
+                .runtime
+                .lock()
+                .map(|r| !r.has_active_stream())
+                .unwrap_or(true);
+            if ui_off {
+                state.mutate_ui(|ui| ui.capture = CaptureUi::Off);
+            }
+        }
+        // локальный таймер записи для UI (обновляем раз в 0.5 c)
+        let elapsed_changed = {
+            let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(started) = runtime.recording_started {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                let rounded = elapsed_ms / 500 * 500;
+                let current = state
+                    .ui
+                    .read()
+                    .map(|u| u.recording_elapsed_ms)
+                    .unwrap_or(None);
+                current != Some(rounded)
+            } else {
+                let current = state
+                    .ui
+                    .read()
+                    .map(|u| u.recording_elapsed_ms)
+                    .unwrap_or(None);
+                if current.is_some() {
+                    runtime.recording_started = None;
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if elapsed_changed {
+            let runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let elapsed = runtime
+                .recording_started
+                .map(|s| s.elapsed().as_millis() as u64 / 500 * 500);
+            drop(runtime);
+            state.mutate_ui(|ui| ui.recording_elapsed_ms = elapsed);
+        }
+        // периодическая попытка запустить хоткей (после выдачи разрешений)
+        if last_retry.elapsed() >= Duration::from_secs(2) {
+            last_retry = Instant::now();
+            state.ensure_hotkey_started();
+        }
+        let version = state.ui_version.load(Ordering::Relaxed);
+        if version != emitted_version {
+            emitted_version = version;
+            state.emit_state_now();
+        }
+    }
+}
+
+pub fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
+    let id: &MenuId = event.id();
+    let id_str = id.as_ref();
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return;
+    };
+    let state = state.inner().clone();
+    match id_str {
+        "select_self" => state.select_self(),
+        "select_auto" => state.select_auto(),
+        "voice_commands" => {
+            let enabled = !state
+                .config_snapshot()
+                .language
+                .voice_commands_on_builtin_mic;
+            if let Err(err) = state.set_voice_commands(enabled) {
+                logger::warn("menu.voice_commands", err);
+            }
+        }
+        "settings" => {
+            let cfg = state.config_snapshot();
+            if !cfg.ui.show_in_dock {
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+            }
+            if let Some(window) = app.get_webview_window("settings") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }
+        "quit" => {
+            let state_clone = state.clone();
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                state_clone.shutdown().await;
+                app_clone.exit(0);
+            });
+        }
+        other => logger::debug("menu.event", format!("id={other}")),
+    }
+}
+
+/// Вызывается при RunEvent::Reopen (клик по иконке в Dock).
+pub fn handle_reopen(app: &AppHandle) {
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return;
+    };
+    let state = state.inner().clone();
+    logger::info("dock.reopen", "клик по иконке в Dock");
+    state.select_self();
+    // если окно настроек не открыто — не показываем его (клик = переключатель цели)
+    platform_mac::restore_previous_focus();
+}

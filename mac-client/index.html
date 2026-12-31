@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VoiceInput</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="settings">
+      <header class="topbar">
+        <div>
+          <h1>VoiceInput</h1>
+          <div id="connection" class="muted">Подключение…</div>
+        </div>
+        <div id="hub-state" class="badge">—</div>
+      </header>
+
+      <section id="status-card" class="card">
+        <div class="row"><span>Цель</span><strong id="target">—</strong></div>
+        <div class="row"><span>Источник</span><strong id="source">—</strong></div>
+        <div class="row"><span>Запись</span><strong id="capture">—</strong></div>
+        <div class="row"><span>Последний текст</span><strong id="last-text">—</strong></div>
+        <div class="row error" id="last-error-row" hidden><span>Ошибка</span><strong id="last-error"></strong></div>
+      </section>
+
+      <nav class="tabs">
+        <button data-tab="server" class="active">Сервер</button>
+        <button data-tab="mic">Микрофон</button>
+        <button data-tab="hotkey">Хоткей</button>
+        <button data-tab="inject">Вставка</button>
+        <button data-tab="permissions">Права</button>
+        <button data-tab="general">Общие</button>
+      </nav>
+
+      <main>
+        <section class="tab" id="tab-server">
+          <label>URL WebSocket<input id="ws_url" type="text" /></label>
+          <label>HTTP base<input id="http_base" type="text" /></label>
+          <label>Токен клиента
+            <span class="inline">
+              <input id="client_token" type="password" autocomplete="off" />
+              <button id="toggle-token" type="button">Показать</button>
+            </span>
+          </label>
+          <label>Имя клиента<input id="name" type="text" /></label>
+          <label>Зона<input id="zone" type="text" /></label>
+          <label>client_id
+            <span class="inline">
+              <input id="client_id" type="text" readonly />
+              <button id="copy-client-id" type="button">Копировать</button>
+            </span>
+          </label>
+          <div class="actions">
+            <button id="check-server" type="button">Проверить подключение</button>
+            <button id="select-self" type="button">Использовать этот компьютер</button>
+            <button id="select-auto" type="button">Авто (по активности)</button>
+          </div>
+          <div id="server-check" class="muted"></div>
+          <label>Язык
+            <select id="language">
+              <option value="ru">Русский</option>
+              <option value="en">English (задел)</option>
+            </select>
+          </label>
+        </section>
+
+        <section class="tab" id="tab-mic" hidden>
+          <label>Устройство ввода<select id="device_id"></select></label>
+          <div class="actions">
+            <button id="refresh-devices" type="button">Обновить список</button>
+            <button id="test-mic" type="button">Проверить микрофон</button>
+          </div>
+          <div class="meter"><div id="mic-meter" class="meter-fill"></div></div>
+          <div id="mic-hint" class="muted">Уровень сигнала появится при проверке.</div>
+          <label class="check"><input id="voice_commands" type="checkbox" /> Голосовые команды на встроенном микрофоне</label>
+          <label>Стратегия микрофона по питанию
+            <select id="mic_warm_policy">
+              <option value="ac_only">AC — тёплый, батарея — холодный</option>
+              <option value="always">Всегда тёплый</option>
+              <option value="never">Всегда холодный</option>
+            </select>
+          </label>
+          <label>Pre-roll, мс<input id="pre_roll_ms" type="number" min="0" max="250" /></label>
+          <label>Архивное кольцо, мс<input id="archive_ring_ms" type="number" min="10000" max="600000" /></label>
+          <label class="check"><input id="archive_upload_enabled" type="checkbox" /> Загружать исходное качество (48 кГц FLAC)</label>
+          <div id="archive-info" class="muted"></div>
+        </section>
+
+        <section class="tab" id="tab-hotkey" hidden>
+          <div class="row"><span>Текущий хоткей</span><strong id="hotkey_label">Правый Option</strong></div>
+          <label>Режим
+            <select id="hotkey_mode">
+              <option value="both">Both: удержание + двойной тап</option>
+              <option value="hold">Hold (PTT)</option>
+              <option value="tap">Tap toggle</option>
+            </select>
+          </label>
+          <label>Порог удержания, мс<input id="hold_threshold_ms" type="number" min="50" max="1000" /></label>
+          <label>Двойной тап, мс<input id="double_tap_ms" type="number" min="150" max="800" /></label>
+          <label class="check"><input id="hotkey_enabled" type="checkbox" /> Хоткей включён</label>
+          <div class="actions"><button id="capture-hotkey" type="button">Изменить хоткей</button></div>
+          <div id="hotkey-hint" class="muted">Нажмите нужную клавишу или модификатор (правый Option по умолчанию). Esc отменяет запись.</div>
+        </section>
+
+        <section class="tab" id="tab-inject" hidden>
+          <label>Способ вставки
+            <select id="inject_method">
+              <option value="clipboard_paste">Буфер обмена + Cmd+V</option>
+              <option value="unicode_typing">Печать Unicode (CGEvent)</option>
+            </select>
+          </label>
+          <label class="check"><input id="restore_clipboard" type="checkbox" /> Восстанавливать буфер обмена</label>
+          <label>Задержка восстановления, мс<input id="restore_delay_ms" type="number" min="200" max="800" /></label>
+          <label>Задержка печати Unicode, мс<input id="unicode_char_delay_ms" type="number" min="0" max="20" /></label>
+          <label class="check"><input id="log_transcripts" type="checkbox" /> Логировать тексты (debug)</label>
+        </section>
+
+        <section class="tab" id="tab-permissions" hidden>
+          <div class="perm-row"><span>Микрофон</span><strong id="perm_mic">—</strong><button data-perm="microphone" class="perm-request" type="button">Запросить</button><button data-perm="microphone" class="perm-open" type="button">Настройки</button></div>
+          <div class="perm-row"><span>Универсальный доступ</span><strong id="perm_ax">—</strong><button data-perm="accessibility" class="perm-request" type="button">Запросить</button><button data-perm="accessibility" class="perm-open" type="button">Настройки</button></div>
+          <div class="perm-row"><span>Мониторинг ввода</span><strong id="perm_im">—</strong><button data-perm="input_monitoring" class="perm-request" type="button">Запросить</button><button data-perm="input_monitoring" class="perm-open" type="button">Настройки</button></div>
+          <div class="actions"><button id="refresh-perms" type="button">Перепроверить</button></div>
+          <div class="muted">После выдачи разрешений может потребоваться перезапуск VoiceInput.</div>
+        </section>
+
+        <section class="tab" id="tab-general" hidden>
+          <label class="check"><input id="show_in_dock" type="checkbox" /> Показывать в Dock</label>
+          <label class="check"><input id="launch_at_login" type="checkbox" /> Запускать при входе в систему</label>
+          <label class="check"><input id="menu_bar_icon" type="checkbox" /> Иконка в строке меню</label>
+          <label class="check"><input id="hud_toast_on_target_change" type="checkbox" /> HUD-тост при смене цели</label>
+          <div class="actions">
+            <button id="open-logs" type="button">Открыть логи</button>
+            <button id="save" type="button" class="primary">Сохранить</button>
+          </div>
+        </section>
+      </main>
+
+      <footer id="toast" class="toast" hidden></footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

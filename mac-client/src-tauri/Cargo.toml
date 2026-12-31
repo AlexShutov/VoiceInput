@@ -1,0 +1,33 @@
+[package]
+name = "voiceinput-mac-client"
+version = "0.1.0"
+edition = "2021"
+description = "VoiceInput macOS client (Tauri 2)"
+rust-version = "1.80"
+
+[lib]
+name = "voiceinput_mac_client_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tokio-tungstenite = "0.24"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+anyhow = "1"
+cpal = "0.15"
+rubato = "0.15"
+flacenc = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+voiceinput-protocol = { path = "../../protocol/rust/voiceinput-protocol" }

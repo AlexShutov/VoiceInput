@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissions for the VoiceInput settings and HUD windows",
+  "windows": ["settings", "hud"],
+  "permissions": ["core:default"]
+}
