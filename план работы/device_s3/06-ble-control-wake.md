@@ -33,10 +33,10 @@ Service UUID (пример, зафиксировать при реализаци
 ## 4. Энергопотребление и режимы сна
 
 - BLE-реклама (advertising interval 100–500 мс): ориентировочно единицы мА в среднем при активном advertising (проверить на плате; у ESP32-S3 BLE advertising ~ несколько мА пиково/доли мА среднее — измерить); BLE-соединение с длинным интервалом (connection interval 100–500 мс) — существенно меньше (сотни µA среднее, оценить).
-- **Deep sleep**: BLE-радио выключено (ESP32-S3 в deep sleep не держит BLE); значит, BLE не может разбудить из deep sleep (если не использовать внешний чип). Пробуждение в deep sleep — WoM/кнопка/тач (уже мгновенное). BLE-пробуждение имеет смысл в **light sleep с сохранённой BLE-связью/рекламой** (радио и контроллер остаются активны в modem sleep): хаб шлёт команду/событие → шайба просыпается быстрее (десятки мс), но standby-ток выше (см. `03` §6).
+- **Deep sleep**: BLE-радио выключено (ESP32-S3 в deep sleep не держит BLE); значит, BLE не может разбудить из deep sleep (если не использовать внешний чип). Пробуждение в deep sleep — кнопка GPIO0/тач GPIO4/WoM GPIO8 (см. `PINMAP.md`). BLE-пробуждение имеет смысл в **light sleep с сохранённой BLE-связью/рекламой** (радио и контроллер остаются активны в modem sleep): хаб шлёт команду/событие → шайба просыпается быстрее (десятки мс), но standby-ток выше (см. `03` §6).
 - Рекомендуемая политика (фаза 2, если BLE включён):
   - на USB/ACTIVE или AWAKE_DIM: BLE advertising/connection включён параллельно Wi-Fi (управление/статус);
-  - на батарее в PRE_ARMED/ACTIVE: BLE включать только при необходимости (или выключен, чтобы не тратить батарею — приоритет WoM/кнопки);
+  - на батарее в PRE_ARMED (P4b)/ACTIVE: BLE включать только при необходимости (или выключен, чтобы не тратить батарею — приоритет WoM/кнопки);
   - deep sleep: BLE выключен, в `SLEEP` остаётся только WoM/кнопка/тач; после пробуждения BLE поднимается, если включена настройка.
 - Настройка NVS `ble_enabled` (по умолчанию true только на USB / false на батарее или выкл. в MVP фазы 1).
 
@@ -46,39 +46,63 @@ Service UUID (пример, зафиксировать при реализаци
 - BLE-событие `motion_wake`/`button` — уведомление для хаба/клиента (например, чтобы заранее подготовить сессию/показать индикатор); аудио всё равно по Wi-Fi после пробуждения. Не считать BLE-событие заменой протокольного `button {action:"tap"|"down"|"up"}` (если шайба шлёт button по Wi-Fi после подключения — дубли в логе допустимы, сервер дедуплицирует по press_id/времени или игнорирует BLE-дубли).
 - Двойной путь команд (Wi-Fi WS и BLE) должен быть идемпотентным по значению (zone/language/mute) — сервер применяет последнее значение, broadcast; конфликт маловероятен.
 
-## 6. Контракт модуля `puck_ble` (C, фаза 2)
+## 6. Контракт модуля `puck_ble` (C++17, классы и роли GoF, фаза 2)
 
-```c
-typedef struct {
-    bool enabled;               // из NVS/policy (USB/батарея)
-    uint16_t adv_interval_ms;   // 200
-    uint16_t conn_interval_ms;  // 100..500 (предпочтительно)
-    char device_name[24];       // "VoiceInput-Puck"
-    bool require_token;         // проверять puck_token в командах
-} puck_ble_cfg_t;
+Компонент `components/puck_ble/` (C++17). Роли: `BleController` — **State** (Disabled/Advertising/Connected/Sleeping), `IBleStack` — **Adapter** к NimBLE, `IBleObserver` — **Observer** (приложение получает команды через очередь, как тач/кнопка), `BleCommand` — типизированная **Command/Visitor**-модель разобранного JSON, `BleGattService` — **Facade** для GATT-характеристик. Никаких глобальных C-функций; C-интерфейс только на границе NimBLE.
 
-typedef enum {
-    PUCK_BLE_CMD_SET_ZONE, PUCK_BLE_CMD_SET_LANGUAGE, PUCK_BLE_CMD_SET_MUTE,
-    PUCK_BLE_CMD_WAKE_SCREEN, PUCK_BLE_CMD_SLEEP, PUCK_BLE_CMD_PING, PUCK_BLE_CMD_IDENTIFY,
-    PUCK_BLE_CMD_AUDIO_START, PUCK_BLE_CMD_AUDIO_STOP, PUCK_BLE_CMD_UNKNOWN
-} puck_ble_cmd_kind_t;
+```cpp
+struct BleConfig {
+    bool enabled = true;             // из NVS/политики (USB/батарея)
+    uint16_t adv_interval_ms = 200;
+    uint16_t conn_interval_ms = 100; // 100..500 предпочтительно
+    std::string device_name = "VoiceInput-Puck";
+    bool require_token = true;       // сверять puck_token в командах
+};
 
-typedef struct {
-    puck_ble_cmd_kind_t kind;
-    char zone[8]; char language[4]; bool muted; bool audio_activation_commands;
-} puck_ble_cmd_t;
+enum class BleCmdKind { SetZone, SetLanguage, SetMute, WakeScreen, Sleep, Ping, Identify,
+                        AudioStart, AudioStop, Unknown };
 
-typedef void (*puck_ble_cmd_cb_t)(const puck_ble_cmd_t *cmd, void *ctx);
+struct BleCommand {                  // Command: результат разбора; поля типизированы
+    BleCmdKind kind = BleCmdKind::Unknown;
+    std::string zone;                // mac|win
+    std::string language;            // ru|en
+    bool muted = false;
+    bool audio_activation_commands = false;
+    std::string token;               // не логировать
+};
 
-esp_err_t puck_ble_init(const puck_ble_cfg_t *cfg);
-esp_err_t puck_ble_start(void);          // advertising + GATT service
-esp_err_t puck_ble_stop(void);           // выключить радио (сон/батарея)
-esp_err_t puck_ble_notify_status(const char *status_json); // Device Status notify (если подключён)
-esp_err_t puck_ble_notify_event(const char *event_json);   // Events notify
-bool      puck_ble_is_connected(void);
-void      puck_ble_set_cmd_cb(puck_ble_cmd_cb_t cb, void *ctx);
+class IBleStack {                    // Adapter к NimBLE (GATT server + advertising)
+public:
+    virtual ~IBleStack() = default;
+    virtual esp_err_t init(const BleConfig& cfg) = 0;
+    virtual esp_err_t startAdvertising() = 0;
+    virtual esp_err_t stop() = 0;
+    virtual esp_err_t notifyStatus(const std::string& json) = 0;
+    virtual esp_err_t notifyEvent(const std::string& json) = 0;
+    virtual bool connected() const = 0;
+};
+
+class IBleObserver {                 // Observer: приложение кладёт команды в свою очередь
+public:
+    virtual ~IBleObserver() = default;
+    virtual void onBleCommand(const BleCommand& cmd) = 0;
+    virtual void onBleConnectionChanged(bool connected) = 0;
+};
+
+class BleController {                // State
+public:
+    BleController(const BleConfig& cfg, std::unique_ptr<IBleStack> stack,
+                  IBleObserver& observer, ITokenStore& tokens);
+    esp_err_t init();
+    esp_err_t start();               // advertising + GATT
+    esp_err_t stop();                // выключить радио (сон/батарея)
+    esp_err_t notifyStatus(const StatusView& status); // Device Status notify
+    esp_err_t notifyEvent(const EventView& event);    // Events notify
+    bool connected() const;
+    void onWriteCommand(const std::string& json);     // разбор/проверка токена → observer
+};
 ```
-- `puck_ble` не вызывает `puck_net`/`puck_ui` напрямую из BLE-колбэков: кладёт команды в очередь приложения (как тач/кнопка); обработка — в `app`/`net_task`. BLE-стек (NimBLE host task) имеет свой приоритет/стек; следить за RAM (NimBLE ~50–100 КБ+).
+- `BleController` не вызывает `NetClient`/`UiController` напрямую из BLE-колбэков: кладёт команды в очередь приложения (как тач/кнопка); обработка — в `AppController`/`net_task`. BLE-стек (NimBLE host task) имеет свой приоритет/стек; следить за RAM (NimBLE ~50–100 КБ+); JSON-обёртки cJSON — RAII.
 
 ## 7. Тесты BLE (фаза 2)
 

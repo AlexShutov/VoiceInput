@@ -6,7 +6,7 @@
 - LVGL версия — из BSP Waveshare (не менять без проверки). Буферы framebuffer в PSRAM (двойная буферизация, ~0.52 МБ). Задача `ui_task` на ядре 0 (prio ~5), цикл `lv_timer_handler()` каждые ~10–30 мс; не блокировать надолго (тяжёлые операции — вне UI-задачи).
 - Шрифты: кириллица + латиница (для RU/EN), размеры: крупный для секторов, мелкий для статуса/partial. Встроить только нужные глифы (экономия Flash).
 - Тема: тёмная, высокий контраст; яркость подсветки через LEDC (BSP); в глубоком сне подсветка/экран выключены; в AWAKE_DIM экран выключен полностью (экономия; тёмный вариант — задел).
-- Экран обновляется по событиям от сервера (`state`, `preview`, `text`, `zone.updated`, `error`), локальным событиям (тач, кнопка, заряд, Wi-Fi), но троттлить отрисовку (не чаще ~30 Гц; partial текст обновлять при изменении/не чаще 2–5 Гц).
+- Экран обновляется по событиям от сервера (`state`, `target`, `language`, `preview`, `recording.started`, `recording.finalized`, `zone.updated`, `error`), локальным событиям (тач, кнопка, заряд, Wi-Fi), но троттлить отрисовку (не чаще ~30 Гц; partial текст обновлять при изменении/не чаще 2–5 Гц). Отдельное сообщение `text` шайбе в MVP не шлётся — финальный текст приходит в `recording.finalized.text`.
 
 ## 2. Макет главного экрана (360×360 круг)
 
@@ -19,9 +19,9 @@
   - Подписи/иконки: `MAC` / `WIN` (можно коротко `MAC`, `WIN` — латиница читается на обоих языках).
 - **Центр экрана**: круглая область статуса/текста:
   - в `idle/listening`: крупный индикатор состояния («Слушаю…» или иконка микрофона; при listening — пульсирующая точка/волна; если mute — иконка перечёркнутого микрофона);
-  - в `recording`: красная точка + таймер записи (мм:сс) + уровень сигнала (2–3 полоски/волна по RMS из `puck_audio_stats_t`), возможно 1–2 строки последних слов partial;
+  - в `recording`: красная точка + таймер записи (мм:сс) + уровень сигнала (2–3 полоски/волна по RMS из `AudioStats`), возможно 1–2 строки последних слов partial;
   - в `processing`: спиннер/«Обработка…»;
-  - после `text`: 1–3 строки финального текста (обрезка до ~120 символов с многоточием; перенос по словам, шрифт мелкий) на 3–5 с, затем возврат к состоянию;
+  - после `recording.finalized` (`status=ready`, поле `text`): 1–3 строки финального текста (обрезка до ~120 символов с многоточием; перенос по словам, шрифт мелкий) на 3–5 с, затем возврат к состоянию; `status=failed`/`cancelled` или таймаут 20 с ожидания финала → экран ошибки/тост «промпт не сохранён»;
   - предупреждения: «нет сервера» (иконка Wi-Fi), «цель офлайн» (иконка), «низкий заряд», «нет связи, ждём» (`state.source_lost=true`), «промпт не сохранён» (буфер потерян перед сном).
 - **Верхняя дуга**: строка состояния: иконка Wi-Fi (подключён/нет/сигнал), батарея (% и значок зарядки), индикатор mute (иконка) если включён; язык в MVP всегда `ru` (D21), бейдж/переключатель RU/EN — опционально позже (не обязателен в MVP; раскладка клавиатуры не влияет).
 - **Нижняя дуга/маленькая кнопка**: mute toggle (тап — переключить mute, отправить `mute.set {muted}`, обновить иконку; сервер исключает шайбу как источник при mute (`capture.stop reason:"muted"`); локально активный поток завершается `audio.end {reason:"muted"}`, кадры не шлются; кнопка при mute запись не стартует). Опционально кнопка «сон» (тап — экран off / сон по политике). В MVP достаточно mute + автоматический сон.
@@ -39,81 +39,82 @@
 - тач в AWAKE_DIM/PRE_ARMED → экран on;
 - **начало речи** (RMS выше порога `speech_threshold`, см. `device_s3/02` §4) при бодрствующем аудио (PRE_ARMED, AWAKE_DIM с voice-listen на USB/батарее) → экран on (если был выключен по таймауту), показ состояния listening/recording; в глубоком сне аудио выключено — речь не будит (только кнопка/WoM/тач).
 - события сервера `state=recording` (например, команда «начало промпта» распознана на USB в AWAKE_DIM → экран будится; в deep sleep WS нет — событие не придёт) → экран on.
-- получение `text` (финальный текст) при включённом экране — показать; при выключенном экране в AWAKE_DIM — разбудить на 3–5 с для показа текста? Решение: по умолчанию показывать финальный текст только если экран уже on или если запись инициирована на этом устройстве (кнопка/команда) — тогда экран и так on; для команд с другого источника — не будить (избегать лишних пробуждений). В MVP: будить на текст не обязательно.
+- получение `recording.finalized` с `text` при включённом экране — показать; при выключенном экране в AWAKE_DIM — разбудить на 3–5 с для показа текста? Решение: по умолчанию показывать финальный текст только если экран уже on или если запись инициирована на этом устройстве (кнопка/команда) — тогда экран и так on; для команд с другого источника — не будить (избегать лишних пробуждений). В MVP: будить на финал не обязательно.
 
 Выключение экрана (таймауты):
 - `screen_timeout_s` (по умолчанию 15 с) без касаний/кнопки/записи/обработки/речи → экран/подсветка off → состояние AWAKE_DIM (на USB) или подготовка к SLEEP_DEEP (на батарее, если voice-listen не держит бодрствование). Во время recording/processing таймер экрана не тикает (экран остаётся); после финализации — таймер запускается заново (показ текста).
 - «положено на стол» (no-motion в IMU/программно, `device_s3/03` §3): экран гаснет быстрее (например, через 2–3 с после подтверждения stillness), затем сон по политике.
 - Низкий заряд / сон по кнопке / команда сервера — экран off немедленно при переходе.
 
-## 4. Состояние UI и контракт модуля `puck_ui`
+## 4. Состояние UI и контракт модуля `puck_ui` (C++17, Observer/Model)
 
-```c
-typedef enum {
-    PUCK_UI_SCREEN_OFF = 0,
-    PUCK_UI_SCREEN_ON
-} puck_ui_screen_t;
+Компонент `components/puck_ui/` (C++17): `UiController` — **Observer** (принимает события от сервера/питания/аудио и обновляет модель), `UiModel` — снимок состояния под mutex (читается только `ui_task`), `IUiActions` — интерфейс действий пользователя (реализуется `AppController`/`NetClient` как **Command**-приёмник); LVGL вызывается только из `ui_task` под `LvLock` через тонкие RAII-обёртки. Никаких глобальных функций/C-структур.
 
-typedef enum {
-    PUCK_UI_HUB_IDLE = 0,       // ожидание (нет потока/команд)
-    PUCK_UI_HUB_LISTENING,      // слушаем команды
-    PUCK_UI_HUB_RECORDING,      // идёт запись промпта
-    PUCK_UI_HUB_PROCESSING,     // обработка/финализация
-} puck_ui_hub_state_t;
+```cpp
+enum class ScreenState { Off = 0, On };
+enum class HubUiState { Idle = 0, Listening, Recording, Processing };
 
-typedef struct {
-    puck_ui_screen_t screen;
-    puck_ui_hub_state_t hub_state;
-    char zone[8];               // "mac" | "win" (подтверждённая/локальная)
-    bool zone_pending;          // отправлен zone.set, ждём zone.updated
-    bool target_online;
-    bool server_connected;
-    bool muted;
-    char language[4];           // "ru" | "en" (подтверждённый сервером/локальный)
-    int  battery_percent;       // -1 если неизвестно
-    bool charging;
-    bool wifi_connected;
-    int8_t wifi_rssi;
-    uint32_t recording_ms;      // таймер записи (тикает локально)
-    char partial_text[160];     // последние слова partial (обновление ≤2 Гц)
-    char final_text[160];       // последний финальный текст (показывать 3–5 с)
-    uint32_t rms_level;         // 0..100 для индикатора уровня
-} puck_ui_model_t;
+struct UiModel {
+    ScreenState screen = ScreenState::Off;
+    HubUiState hub_state = HubUiState::Idle;
+    std::string zone = "mac";        // подтверждённая/локальная: "mac" | "win"
+    bool zone_pending = false;       // отправлен zone.set, ждём zone.updated
+    bool target_online = true;
+    bool server_connected = false;
+    bool muted = false;
+    std::string language = "ru";
+    int  battery_percent = -1;       // -1 если неизвестно
+    bool charging = false;
+    bool wifi_connected = false;
+    int8_t wifi_rssi = 0;
+    uint32_t recording_ms = 0;       // таймер записи (тикает локально)
+    std::string partial_text;        // последние слова partial (обновление ≤2 Гц)
+    std::string final_text;          // последний финальный текст из recording.finalized (3–5 с)
+    uint32_t rms_level = 0;          // 0..100 для индикатора уровня
+};
 
-typedef struct {
-    void (*on_zone_selected)(const char *zone);      // тап по сектору → net отправит zone.set; NVS сохранить
-    void (*on_language_toggle)(const char *new_lang); // тап по бейджу → net отправит set_language
-    void (*on_mute_toggled)(bool muted);              // тап по mute → audio mute + net mute.set
-    void (*on_screen_wake_request)(void);             // тач по выключенному экрану
-} puck_ui_callbacks_t;
+class IUiActions { // Command-приёмник: UI не вызывает сеть напрямую
+public:
+    virtual ~IUiActions() = default;
+    virtual void onZoneSelected(const std::string& zone) = 0;      // тап по сектору → NVS + zone.set
+    virtual void onLanguageToggle(const std::string& new_lang) = 0; // опционально позже → set_language
+    virtual void onMuteToggled(bool muted) = 0;                    // mute → audio + mute.set
+    virtual void onScreenWakeRequest() = 0;                        // тач по выключенному экрану
+};
 
-esp_err_t puck_ui_init(const puck_ui_callbacks_t *cb);   // LVGL дисплей+тач через BSP, построение экранов
-esp_err_t puck_ui_show_screen(bool on);                  // подсветка/экран on/off; обновление модели
-esp_err_t puck_ui_update(const puck_ui_model_t *model);  // обновить модель/перерисовать (throttle внутри)
-void      puck_ui_set_hub_state(puck_ui_hub_state_t st);
-void      puck_ui_set_partial(const char *text);
-void      puck_ui_set_final_text(const char *text);
-void      puck_ui_set_zone(const char *zone, bool confirmed, bool target_online);
-void      puck_ui_set_language(const char *lang);
-void      puck_ui_set_battery(int percent, bool charging);
-void      puck_ui_set_mute(bool muted);
-void      puck_ui_set_wifi(bool connected, int8_t rssi);
-void      puck_ui_set_recording_ms(uint32_t ms);
-void      puck_ui_set_rms_level(uint8_t level_0_100);
+class UiController { // Observer
+public:
+    UiController(IUiActions& actions, ILvglPort& lvgl); // lvgl — Adapter к BSP/LVGL и LvLock
+    esp_err_t init();                                   // дисплей/тач через BSP, построение экранов
+    esp_err_t showScreen(bool on);                      // подсветка/экран on/off
+    void update(const UiModel& model);                  // потокобезопасно: копия модели в очередь ui_task, throttle внутри
+    void setHubState(HubUiState st);
+    void setPartial(const std::string& text);
+    void setFinalText(const std::string& text);
+    void setZone(const std::string& zone, bool confirmed, bool target_online);
+    void setLanguage(const std::string& lang);
+    void setBattery(int percent, bool charging);
+    void setMute(bool muted);
+    void setWifi(bool connected, int8_t rssi);
+    void setRecordingMs(uint32_t ms);
+    void setRmsLevel(uint8_t level);
+    void onServerMessage(const ServerEvent& ev);        // state/target/language/preview/recording.*/zone.updated/error
+};
 ```
-- `puck_ui_update` вызывается из `ui_task`/через очередь событий (не из сетевой задачи напрямую: сеть кладёт события в очередь UI); LVGL не потокобезопасен — все вызовы LVGL только из `ui_task`.
-- Тап по сектору: UI вызывает `on_zone_selected("mac"|"win")`; логика (`app`/`net`) сохраняет в NVS, шлёт `zone.set`; UI получает подтверждение через `puck_ui_set_zone(zone, true, target_online)` по `zone.updated` (или по `hello_ok.zone`/`target.zone`). До подтверждения — `zone_pending=true` (визуально: пульсация/полутон).
-- Язык: в MVP всегда `ru` (D21); локальный язык в NVS — задел; тап по бейджу `ru↔en` и `set_language` — опционально позже; сервер меняет язык новых сессий, подтверждение `language` обновляет бейдж (если включён).
-- Mute: локальный флаг в NVS? (Mute лучше сбрасывать при пробуждении/новом дне? Решение: mute — явный переключатель, сохранять в NVS; при загрузке отправлять в `hello`/`mute.set`; сервер хранит состояние шайбы. Mute означает «шайба не источник и не шлёт кадры» (`protocol/03` §3.4; `hello_ok.muted` — источник истины, применять при подключении), экран показывает иконку; снять — тап по иконке/кнопке mute).
+- `UiController::update`/сеттеры вызываются из других задач через потокобезопасную очередь событий (не из `net_task` напрямую): LVGL не потокобезопасен — все вызовы LVGL только из `ui_task` под `LvLock`.
+- Тап по сектору: UI вызывает `IUiActions::onZoneSelected("mac"|"win")`; логика (`AppController`/`NetClient`) сохраняет в NVS и шлёт `zone.set`; UI получает подтверждение через `setZone(zone, true, target_online)` по `zone.updated`/`target`/`hello_ok`. До подтверждения — `zone_pending=true`.
+- Язык: в MVP всегда `ru` (D21); локальный язык в NVS — задел; тап по бейджу `ru↔en` и `set_language` — опционально позже; сервер меняет язык новых сессий, подтверждение `language` обновляет бейдж.
+- Mute: явный переключатель, сохранять в NVS; при загрузке отправлять в `hello`/`mute.set`; сервер хранит состояние (`hello_ok.muted` — источник истины, применять при подключении); экран показывает иконку; снять — тап по иконке/кнопке mute.
 - Частичный текст: сервер шлёт `preview` (≤2 Гц для шайбы); UI обновляет `partial_text`, центрирует/обрезает по словам; при `state recording` без preview показывает таймер/уровень.
-- Финальный текст: `text {prompt_id, text, final:true}` приходит и шайбе (сервер шлёт всем/шайбе опционально); показывать 3–5 с (или до нового состояния), обрезать до ~120 символов с «…»; не показывать, если экран выключен и пробуждение не инициировано записью с шайбы (см. §3).
-- Таймер записи: локальный `esp_timer` от старта записи (button/команда) до финализации; обновлять раз в секунду (не чаще 5 Гц).
+- Финальный текст: приходит в `recording.finalized` (`status`, `text`, `error.code`); показывать 3–5 с (или до нового состояния), обрезать до ~120 символов с «…»; отдельное `text` шайбе в MVP не шлётся; не показывать, если экран выключен и пробуждение не инициировано записью с шайбы (см. §3). Ожидание финала — 20 с; при `status=failed`/таймауте — экран ошибки.
+- Таймер записи: локальный `esp_timer` от старта записи (button/команда) до финализации; обновлять раз в секунду.
+- `hello_ok.activation_config` — **информационные значения** (сервер шлёт константы, `config` не шлёт); источник истины локальной политики шайбы: `screen_timeout_s`, `voice_listen_on_battery` и т.п. — в NVS шайбы. Шайба не обязана опираться на эти поля сервера.
 
 ## 5. NVS и сохранение настроек
 
 - Ключи NVS: `zone` (`mac`/`win`), `language` (`ru`/`en`), `muted` (bool), `screen_timeout_s` (int), `brightness` (0..100, если регулируется), `pre_roll_ms`, `speech_threshold`, `gain_db`, `voice_listen_*`.
 - Запись в NVS — только при изменении настройки (не каждый кадр!), чтобы не изнашивать флеш; `nvs_commit` сразу.
-- Настройки от сервера (`config` сообщение: `screen_timeout_s`, `brightness`, `commands_enabled` и т.п.) применять и сохранять в NVS; локальные настройки (язык/mute) отправлять серверу.
+- Локальные настройки (язык/mute/таймаут экрана/voice-listen) хранить в NVS и отправлять серверу (`mute.set`, `zone.set`, `preferences.set`, `set_language` опц.). Сообщение `config` сервером в MVP не отправляется; если придёт — применить как опциональное дополнение, но источник истины локальная политика шайбы (аналогично информационным полям `hello_ok.activation_config`).
 
 ## 6. Доступность и локализация
 
@@ -124,9 +125,9 @@ void      puck_ui_set_rms_level(uint8_t level_0_100);
 ## 7. Тесты UI
 
 - Ручные: экран включён при загрузке/USB; тап по секторам меняет зону локально и на сервере (`/api/v1/status`: puck zone + pinned target); при офлайн-цели показывается предупреждение; после появления клиента цель подхватывается; расхождение локальной зоны с серверной после реконнекта синхронизируется.
-- Язык: в MVP всегда `ru`; переключатель RU/EN/бейдж — опционально позже (проверять при включении).
+- Язык: в MVP всегда `ru`; переключатель RU/EN/бейдж — опционально позже (проверять при включении). Приём `recording.started`/`recording.finalized`, `target`, `language` в парсере покрыт host-тестами на golden-фикстурах; отдельное `text` шайбе не требуется.
 - Mute: тап выключает микрофон/поток, сервер исключает шайбу как источник (фолбэк на микрофон цели), иконка на экране; повторный тап возвращает.
-- Состояния: `state` от сервера (idle/listening/recording/processing) и локальные события (кнопка, запись) корректно отображаются; таймер записи идёт; partial обновляется ≤2 Гц и не мерцает; финальный текст показывается и исчезает по таймауту.
+- Состояния: `state` от сервера (idle/listening/recording/processing) и локальные события (кнопка, запись) корректно отображаются; таймер записи идёт; partial обновляется ≤2 Гц и не мерцает; финальный текст из `recording.finalized` показывается 3–5 с и исчезает по таймауту; `status=failed`/`cancelled`/таймаут 20 с → экран ошибки «промпт не сохранён».
 - Экран: таймаут 15 с выключает подсветку/экран в активном состоянии без записи; запись/обработка держат экран включённым; тап по выключенному экрану будит без выбора зоны; речь при включённом прослушивании будит экран (порог настроен); экран гаснет при «положено» и уходе в сон.
 - Память/производительность: LVGL не вызывает watchdog/переполнение стека; при 100 перерисовках partial нет утечек; PSRAM после UI ≥2 МБ свободно.
 - Эргономика: на 360×360 читаемость, отсутствие обрезания текста, правильная ориентация (круглый экран без поворота).

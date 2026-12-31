@@ -300,7 +300,7 @@
   }
 }
 ```
-Затем отдельным сообщением приходит `text` для вставки (если статус ready). `recording.finalized` шлётся **всегда**, в том числе для пустой/слишком короткой записи (`status:"cancelled"`, `error.code="empty_audio"`) и при `source_lost` после grace (`status:"ready", truncated:true`).
+Затем отдельным сообщением приходит `text` для вставки **целевому клиенту** (если статус ready); шайбе отдельное `text` в MVP не отправляется — шайба показывает финальный текст из поля `text` сообщения `recording.finalized` (§4.4). `recording.finalized` шлётся **всегда** (клиентам и шайбе), в том числе для пустой/слишком короткой записи (`status:"cancelled"`, `error.code="empty_audio"`) и при `source_lost` после grace (`status:"ready", truncated:true`); при graceful shutdown сервера активная запись финализируется как `status:"ready", truncated:true, error.code:"server_shutdown"` перед close 4413.
 
 ### 2.6 `text` (финальный текст для вставки)
 
@@ -327,7 +327,7 @@
 { "v": 1, "type": "preview", "ts_ms": 1767225602100,
   "payload": { "prompt_id": "0195c1a0-…", "text": "Открой …", "language": "ru" } }
 ```
-Частота ≤ 5 Гц на получателя (сервер троттлит). Клиент показывает в HUD/меню; в документ не вставляет (если пользователь не включил «живую печать» отдельно — вне MVP).
+Частота ≤ 5 Гц на получателя (сервер троттлит; для шайбы ≤ 2 Гц). Клиент **печатает `preview` в фокусном поле по мере диктовки** (live-typing включён в MVP mac-клиента; финальный `text` заменяет preview без дублей); без фокуса/при выключенном live-typing — показывает в HUD/меню, в документ не вставляет. Шайба показывает partial на экране.
 
 ### 2.8 `capture.start` / `capture.stop` (сервер управляет захватом микрофона клиента)
 
@@ -450,11 +450,11 @@
     "activation": "button",
     "started_reason": "button",
     "channels": 2, "sample_rate": 16000, "frame_ms": 20,
-    "pre_roll_ms": 1000
+    "pre_roll_ms": 0
   }
 }
 ```
-При докачке буфера после реконнекта: `audio.begin` с **новым** `stream_id`, `resume_of_stream_id` = старый поток и `started_reason:"resume"`; кадры продолжают `seq`/`first_sample` старого потока, первый кадр — `FIRST|DISCONTINUITY`; сервер ждёт resume до `resume_grace_ms` (90 с).
+`pre_roll_ms` — **фактическая** длина приложенного pre-roll: 1000–2000 после активного/light sleep/pre-armed, **0 после пробуждения из deep sleep** (PSRAM обесточен). При докачке буфера после реконнекта: `audio.begin` с **новым** `stream_id`, `resume_of_stream_id` = старый поток и `started_reason:"resume"`; кадры продолжают `seq`/`first_sample` старого потока, первый кадр — `FIRST|DISCONTINUITY`; сервер ждёт resume до `resume_grace_ms` (90 с). Если сервер не нашёл поток или он не suspended/resumable (grace истёк/сервер перезапущен), он отвечает `error` с `code:"unexpected_message"` (`resume_of_stream_id not found` / `stream is not suspended/resumable`); шайба логирует, показывает тост «промпт не сохранён» и сбрасывает буфер (не долбит resume). Для потока, ещё не анонсированного серверу (`audio.begin` не уходил до обрыва/первого `hello_ok`), шлётся свежий `audio.begin` без `resume_of_stream_id`.
 
 ### 3.7 `ping` / `pong` (JSON-вариант)
 
@@ -465,6 +465,16 @@
 - `set_language {language}` — то же, что §1.4: опционально/позже (в MVP язык голоса всегда `ru`, D21; кнопка/бейдж RU/EN не обязательны); активная запись продолжается на прежнем языке; ответ — broadcast `language`. Английские фразы-команды не нужны.
 - `cancel {prompt_id|null}` — отменяет активный промпт (долгое нажатие кнопки во время записи); см. §1.5.
 - `preferences.set {voice_commands}` — разрешение/запрет непрерывного прослушивания по политике питания шайбы (§1.1a).
+
+### 3.9 `error` (шайба → сервер)
+
+```json
+{ "v": 1, "type": "error", "payload": {
+  "code": "audio_unavailable",
+  "message": "voice listen disabled on battery",
+  "details": { "reason": "battery_policy" } } }
+```
+Шайба сообщает об отказе выполнить `capture.start`/`audio.begin`: `audio_unavailable` (непрерывное прослушивание запрещено политикой питания, `details.reason:"battery_policy"`, либо микрофон недоступен), `muted` (шайба в mute), а также ошибки локальной валидации. Сервер декодирует `PuckToServer::Error`; при `audio_unavailable`/`muted` от шайбы он **сразу** снимает ожидание `capture.start` и помечает источник недоступным на 5 с, затем немедленно выбирает резервный источник цели (локальный микрофон клиента, если у клиента включён `voice_commands`) — без ожидания таймаута `capture.start` 800 мс. Соединение при этом не закрывается. Молчаливый таймаут 800 мс остаётся только для неотвечающего источника.
 
 ---
 
@@ -489,11 +499,11 @@
     "zone": "mac",
     "target": { /* TargetRef */ },
     "muted": false,
-    "activation_config": {
+    "activation_config": {            // ИНФОРМАЦИОННЫЕ значения сервера (константы), не конфиг шайбы:
       "commands_enabled": true,       // шайбе разрешено непрерывное прослушивание команд, когда она активный источник
       "button_enabled": true,
       "screen_timeout_s": 15,
-      "voice_listen_requires_usb": true // в батарейном режиме прошивка сама решает по политике питания
+      "voice_listen_requires_usb": false // источник истины локальной политики — NVS шайбы; поля лишь подсказка
     },
     "server_caps": { "stereo_mics": true }
   }
@@ -520,13 +530,19 @@
   "zone": "win", "target_client_id": "uuid-win", "target_online": true, "pinned": true } }
 ```
 
-### 4.4 `state`, `preview`, `text`, `config`, `error`, `pong`
+### 4.4 `target`, `language`, `recording.started`, `recording.finalized`, `state`, `preview`, `text`, `config`, `error`, `pong`
 
-- `state` — как §2.3 (для LED/экрана шайбы).
-- `preview` — как §2.7 (экран может показывать частичный текст; троттлинг ≤ 2 Гц для шайбы).
-- `text` — финальный текст для показа на экране (опционально, обрезать до ~120 символов на устройстве): `{prompt_id, text, final:true}`.
-- `config` — динамическое обновление настроек экрана/подсветки/таймаута (например, `screen_timeout_s`, `brightness`); шайба применяет и сохраняет в NVS.
-- `error`, `pong` — как у клиента.
+Шайба получает те же broadcast-сообщения, что клиенты, с учётом её роли отображения/источника:
+- `target` — как §2.2 (цель/зона в UI; предупреждение при офлайн-цели).
+- `language` — как §2.9 (в MVP `ru`).
+- `state` — как §2.3 (состояние хаба, таймер записи, `source_lost`).
+- `recording.started` — как §2.4 (создан промпт; шайба запоминает `prompt_id`, показывает запись/таймер).
+- `recording.finalized` — как §2.5; **это финал промпта для шайбы**: поле `text` содержит финальный текст (если `status="ready"`), `status`/`error.code` — исход. Шайба показывает текст из этого сообщения 3–5 с (обрезка до ~120 символов на устройстве), при `failed`/`cancelled` — экран ошибки/тост «промпт не сохранён»; ожидание финала ограничено 20 с (дальше тост/ошибка). Отдельное `text` шайбе в MVP не шлётся.
+- `preview` — как §2.7 (троттлинг ≤ 2 Гц для шайбы, частичный текст на экране).
+- `text` — финальный текст для вставки **только целевому клиенту**; шайбе в MVP не шлётся (парсер шайбы может принять для совместимости/будущего: `{prompt_id, text, final:true}`).
+- `config` — сервер в MVP **не отправляет** (поля `activation_config` в `hello_ok` информационные; локальная политика шайбы в NVS); если придёт `{screen_timeout_s?, brightness?, commands_enabled?}` — применить как опциональное дополнение.
+- `error`, `pong` — как у клиента; при `error.code="unexpected_message"` в ответ на resume шайба сбрасывает буфер и показывает тост «промпт не сохранён».
+- При graceful shutdown сервер финализирует активную запись (`recording.finalized` с `truncated:true, error.code:"server_shutdown"`), рассылает её и шлёт `capture.stop {reason:"server_shutdown"}`, затем закрывает WS с кодом **4413** `server_shutdown` (`01` §5); шайба переподключается с backoff (если бодрствует) или уходит в сон по политике.
 
 ---
 
@@ -536,16 +552,16 @@
 1. Шайба спит (WoM вооружён). Пользователь берёт со стола → WoM INT → MCU просыпается, экран загорается, Wi-Fi поднимается; шайба открывает WS, шлёт `hello (awake_reason:"motion")`.
 2. Сервер: `hello_ok` (state=idle/listening, target=mac, zone=mac).
 3. Пользователь жмёт кнопку: шайба шлёт `button {action:"tap"}`, затем `audio.begin (activation:"button", channels:2, pre_roll_ms:1000)` и бинарные кадры (первый с `PRE_ROLL`, `first_sample=0`).
-4. Сервер создаёт промпт `prompt_id` (цель — клиент зоны шайбы, one-shot), шлёт `state(recording)` всем, `recording.started` клиентам (для архива), шайбе — `state`.
+4. Сервер создаёт промпт `prompt_id` (цель — клиент зоны шайбы, one-shot), шлёт `state(recording)` всем, `recording.started` клиентам и шайбе (для архива/таймера).
 5. Сервер шлёт `preview` на экран (опционально). Пользователь жмёт кнопку ещё раз: `button {action:"tap"}`, `audio.end {reason:"button_released"}`.
-6. Сервер фиксирует конец записи, шлёт `state(processing)`, запускает второй проход TinyASR по обрезанному моно (после BF); сохраняет FLAC stereo + транскрипт в БД; шлёт `recording.finalized`, затем `text` mac-клиенту (цель зафиксирована на старте).
+6. Сервер фиксирует конец записи, шлёт `state(processing)`, запускает второй проход TinyASR по обрезанному моно (после BF); сохраняет FLAC stereo + транскрипт в БД; шлёт `recording.finalized` (с `text`) клиентам и шайбе, затем `text` mac-клиенту (цель зафиксирована на старте). Шайба показывает финал из `recording.finalized`.
 7. Mac-клиент вставляет текст и шлёт `text.ack`. Сервер шлёт `state(idle)`.
 8. Шайба кладёт на стол → нет движения/активности → экран гаснет, WS закрывается, глубокий сон с WoM.
 
 **Команды с непрерывным прослушиванием на шайбе (USB):**
 1. Шайба онлайн, сервер шлёт `capture.start (activation:"commands")`; шайба шлёт `audio.begin (activation:"commands")` и непрерывные кадры.
 2. Сервер держит live-сессию TinyASR на моно-потоке (BF), детектит «начало промпта» в partial/commit → `state(recording)`, `recording.started` (создаётся prompt).
-3. «…промпт…», «конец промпта» → обрезка аудио по word timestamps, `audio.end` не нужен (поток продолжается), сервер шлёт `state(processing)` и после второго прохода `text` + `state(listening)`.
+3. «…промпт…», «конец промпта» → обрезка аудио по word timestamps, `audio.end` не нужен (поток продолжается), сервер шлёт `state(processing)` и после второго прохода `recording.finalized` (шайбе с `text`) + `text` клиенту + `state(listening)`.
 4. При смене цели (например, пользователь сел за Windows и выбрал сектор `win` или авто по активности) сервер шлёт шайбе `capture.stop`/новый `capture.start` по необходимости; шайба остаётся источником только если её зона совпадает с зоной цели.
 
 ---

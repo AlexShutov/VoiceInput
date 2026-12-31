@@ -97,10 +97,10 @@ WS-задача:
    - `capture.start`: если `activation=="commands"` → запустить потоковый захват (`capture.rs`) с данным stream_id; отправить `audio.begin`; слать кадры; запомнить `active_stream`.
    - `capture.stop`: если идёт запись на этом потоке — отложить остановку до `recording.finalized`; иначе остановить поток и отправить `audio.end`.
    - `recording.started`: сохранить активный prompt_id, цель/язык; обновить UI; если этот клиент — источник (source_kind=="mac_mic" && source_id==self.id) — пометить для архива (буфер уже пишется при захвате).
-   - `recording.finalized`: обновить UI; для `cancelled`/`failed` — освободить временный срез архива; если этот клиент — источник и статус ready → запустить задачу архива (upload принимается сервером только в `ready`; на 409 — повтор через 1 с): взять срез из ArchiveRing по `record_start_sample..record_end_sample`, закодировать FLAC, отправить HTTP PUT; затем очистить срез. Показать ошибку, если upload не удался (лог, не блокируя).
+   - `recording.finalized`: обновить UI; при graceful shutdown сервера сюда придёт `status=ready, truncated=true, error.code=server_shutdown` перед close 4413 (клиент переподключается с backoff); для `cancelled`/`failed` — освободить временный срез архива; если этот клиент — источник и статус ready → запустить задачу архива (upload принимается сервером только в `ready`; на 409 — повтор через 1 с): взять срез из ArchiveRing по `record_start_sample..record_end_sample`, закодировать FLAC, отправить HTTP PUT; затем очистить срез. Показать ошибку, если upload не удался (лог, не блокируя).
    - `text`: если `prompt_id` уже обработан (в памяти) — ответить ack `ok:true, duplicate:true`; иначе в blocking-задаче `injector.inject(text, opts)` → отправить `text.ack` с фактическим report. Показ тоста «Вставлено»/ошибка. Сервер старые тексты после реконнекта не пересылает (D20).
    - `error`: обновить UI last_error; для `conflict` при записи — тост «Занято».
-   - `preview`: обновить статус/HUD (если включён); не вставлять в документ.
+   - `preview`: live-печать черновика в фокусное поле (допечатывание суффикса/замена бэкспейсами; проверка Accessibility/frontmost/Secure Input); финальный `text` заменяет preview без дублей, `failed`/`cancelled` очищает черновик. При смене фокуса/недоступности — только HUD без печати.
 6. При закрытии приложения/выходе: послать `audio.end` если поток активен, закрыть WS, дождаться завершения upload? (таймаут 2 с), выйти.
 
 ```rust
