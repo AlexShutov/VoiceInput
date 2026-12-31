@@ -5,7 +5,7 @@
 
 ## Локальные правила
 
-- Планы компонента: `PLAN.md` (обзор), `01-app-ui-tray.md` (Tauri 2, трей, выбор цели, автозапуск), `02-wasapi-capture.md` (WASAPI/cpal захват, ресемпл, архивный захват), `03-activity-hotkeys-injection.md` (GetLastInputInfo, хоткеи, SendInput/буфер, UIPI), `04-contracts-tests.md` (контракты Rust, тесты, приёмка).
+- Планы компонента: `../план работы/windows-client/PLAN.md` (обзор), `../план работы/windows-client/01-app-ui-tray.md` (Tauri 2, трей, выбор цели, автозапуск), `../план работы/windows-client/02-wasapi-capture.md` (WASAPI/cpal захват, ресемпл, архивный захват), `../план работы/windows-client/03-activity-hotkeys-injection.md` (GetLastInputInfo, хоткеи, SendInput/буфер, UIPI), `../план работы/windows-client/04-contracts-tests.md` (контракты Rust, тесты, приёмка).
 - Артефакт: `VoiceInput.exe`, Tauri 2 (Rust+TS); захват микрофона делает клиент, не сервер.
 - Клиент шлёт только `idle_ms` (без содержимого нажатий); ручной выбор цели ставит pin и перекрывает авто.
 - Хоткей по умолчанию правый Ctrl (настраивается), Esc отменяет.

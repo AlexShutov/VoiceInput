@@ -1,6 +1,6 @@
 # Клиент Windows (VoiceInput.exe)
 
-План: `windows-client/PLAN.md`, `01-app-ui-tray.md`, `02-wasapi-capture.md`, `03-activity-hotkeys-injection.md`, `04-contracts-tests.md`.
+План: `план работы/windows-client/PLAN.md`, `план работы/windows-client/01-app-ui-tray.md`, `план работы/windows-client/02-wasapi-capture.md`, `план работы/windows-client/03-activity-hotkeys-injection.md`, `план работы/windows-client/04-contracts-tests.md`.
 
 ## Назначение
 
@@ -21,4 +21,4 @@
 
 ## Контракты и тесты
 
-- Контракты Rust, события, тесты, приёмка — `windows-client/04-contracts-tests.md`; проверка в LAN с MacBook (этап M5).
+- Контракты Rust, события, тесты, приёмка — `план работы/windows-client/04-contracts-tests.md`; проверка в LAN с MacBook (этап M5).

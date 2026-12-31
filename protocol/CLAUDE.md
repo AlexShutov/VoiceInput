@@ -2,5 +2,5 @@
 
 - Корневые правила монорепозитория: `../AGENTS.md`; методология: `../знания/методология.md`; состояние: `../HANDOFF.md`; история: `../ПАМЯТЬ_СЕССИИ.md`.
 - Профильные знания и навык: `../знания/протокол.md`, `voiceinput-protocol`.
-- Планы компонента: `PLAN.md`, `01-transport-auth.md`, `02-audio-frames.md`, `03-ws-messages.md`, `04-http-api.md`, `05-errors-conventions.md`.
+- Планы компонента: `../план работы/protocol/PLAN.md`, `../план работы/protocol/01-transport-auth.md`, `../план работы/protocol/02-audio-frames.md`, `../план работы/protocol/03-ws-messages.md`, `../план работы/protocol/04-http-api.md`, `../план работы/protocol/05-errors-conventions.md`.
 - Общий контракт для сервера, клиентов и шайбы: спека и крейт меняются синхронно; токены не логировать; порт 8720.

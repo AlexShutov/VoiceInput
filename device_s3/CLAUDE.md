@@ -2,7 +2,7 @@
 
 - Корневые правила монорепозитория: `../AGENTS.md`; методология: `../знания/методология.md`; состояние: `../HANDOFF.md`; история: `../ПАМЯТЬ_СЕССИИ.md`; эталонные примеры: локальная `../device_s3_samples/` (в `.gitignore`).
 - Профильные знания и навык: `../знания/шайба.md`, `voiceinput-puck`.
-- Планы компонента: `PLAN.md`, `01-hardware-bringup-toolchain.md`, `02-audio-pipeline.md`, `03-power-sleep-wake.md`, `04-ui-touch-zones.md`, `05-network-protocol.md`, `06-ble-control-wake.md`, `07-ambient-future-hooks.md`, `08-contracts-tests-milestones.md`.
+- Планы компонента: `../план работы/device_s3/PLAN.md`, `../план работы/device_s3/01-hardware-bringup-toolchain.md`, `../план работы/device_s3/02-audio-pipeline.md`, `../план работы/device_s3/03-power-sleep-wake.md`, `../план работы/device_s3/04-ui-touch-zones.md`, `../план работы/device_s3/05-network-protocol.md`, `../план работы/device_s3/06-ble-control-wake.md`, `../план работы/device_s3/07-ambient-future-hooks.md`, `../план работы/device_s3/08-contracts-tests-milestones.md`.
 - Шайба Waveshare ESP32-S3-Touch-LCD-1.85B (ESP-IDF): stereo 16 кГц PCM16 по Wi-Fi, 8 МБ PSRAM (pre-roll 2 с + буфер до 60 с), WoM как основное пробуждение, BLE только управление.
 - Память проекта шайбы: `ПАМЯТЬ_СЕССИИ.md`; схема и даташиты: `datasheets/` (BOOT — маленькая Key2/GPIO0 для PTT; большая PWR — питание).
 - Эталонные примеры: локальная `../device_s3_samples/` (в `.gitignore`; Waveshare @ `5a98b8da...`, ESP-Brookesia @ `b9f415fd...`), разбор — `АНАЛИЗ_ПРИМЕРОВ.md`, источники/команды — `ПРИМЕРЫ_ИСТОЧНИКИ.md`, правила «золотая фича» — `ЗОЛОТАЯ_ФИЧА.md` (обязательны перед написанием кода).

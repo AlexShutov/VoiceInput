@@ -9,10 +9,13 @@
     bin/voice-input-server
     config.toml              # 0600, содержит токены
     models/
-      en-ru-uk.tzf           # распакованная модель (или .tzf.gz? TinyASR ждёт .tzf)
-      silero_vad.onnx
-      tinypar.tpar           # опционально
-      manifest.json          # версия/ревизия/SHA-256/дата скачивания
+      manifest.json          # ревизия/SHA-256 весов TinyASR и mlx-audio, дата скачивания
+      hf/                    # (опционально) закреплённая локальная копия пака en-ru-uk.tzf.gz
+      en-ru-uk.tzf           # (только CPU-резерв) распакованная модель
+      silero_vad.onnx        # (только CPU-резерв/серверный VAD)
+      tinypar.tpar           # (только CPU-резерв; опционально)
+    mlx-venv/                # Python 3.11+ venv с mlx-audio[stt,server] и mlx
+    mlx-cache/               # HF_HOME/кэш весов для mlx-audio (или ~/.cache/huggingface)
     voiceinput.sqlite3       # БД (WAL: -wal, -shm рядом)
     audio/
       prompts/<prompt_id>/archive.flac|archive.wav
@@ -20,7 +23,10 @@
       tmp/
     logs/
       server.log.YYYY-MM-DD
-    run/server.lock          # flock для single-instance
+      mlx-audio.log          # stdout/stderr супервизируемого MLX-сервера
+    run/
+      server.lock            # flock для single-instance
+      mlx-audio.pid          # PID супервизируемого MLX-сервера (если запускает он)
   ```
 - Установочные скрипты (создать при реализации): `server/scripts/install.sh` (собирает/копирует бинарник, создаёт $DATA, генерирует config с токенами если нет, ставит LaunchAgent, стартует), `scripts/fetch-models.sh` (скачивает модели с HF/репо, проверяет SHA-256, распаковывает), `scripts/uninstall.sh` (выгружает LaunchAgent, НЕ удаляет данные без флага `--purge`).
 - Никакого root: LaunchAgent пользователя.
@@ -72,6 +78,14 @@
 Сервер должен держать MacBook бодрствующим, пока он включён дома (пользователь за Windows ПК). Варианты в конфиге `[power] keep_awake_on_ac = true`:
 - Сервер создаёт IOKit power assertion (`IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn, "VoiceInput hub")`) на время работы, если питание от сети; снимает при выходе/батарее. Это не даёт системе уснуть от простоя, но **закрытая крышка в clamshell без внешнего дисплея** всё равно усыпит MacBook: документировать «либо крышка открыта на столе, либо внешний дисплей, либо `pmset -a disablesleep 1` (вручную, требует sudo; предупредить о расходе батареи)». В дороге/на батарее assertion не держим или держим только во время записи (`keep_awake_while_recording=true`).
 - При пробуждении MacBook сервер автоматически переподключает WS/HTTP; клиенты переподключаются по backoff.
+
+### 2.3 Локальный MLX-сервер ASR и супервизор
+
+- ASR выполняется отдельным процессом `$DATA/mlx-venv/bin/python -m mlx_audio.server --host 127.0.0.1 --port 8731 --max-loaded-models 1` (модель `TelegramMessenger/TinyASR`, пак `en-ru-uk`; при использовании streaming-сервера с VAD — серверный Silero VAD из `mlx-audio`). Слушает только loopback; Mac Studio не участвует.
+- Запуск/супервизор делает `voice-input-server`: стартует процесс при старте (до/параллельно открытию порта 8720), пишет stdout/stderr в `$DATA/logs/mlx-audio.log`, хранит PID в `$DATA/run/mlx-audio.pid` и завершает его при своём SIGTERM (процесс-группа, SIGTERM→SIGKILL по таймауту).
+- Health-check: периодический `GET http://127.0.0.1:8731/v1/models` (таймаут ~1–2 с) + прогрев загрузки модели (`POST /v1/models?model_name=TelegramMessenger/TinyASR`) до `asr.ready=true`; запросы к ASR с таймаутами; при недоступности/исключении процесса — перезапуск с экспоненциальным backoff (1→2→4…≤30 с), сброс счётчика после стабильной работы, защита от циклов рестартов и статус в `/api/v1/status` (`asr.ready`, `asr_backend`, `mlx_pid`, `mlx_restarts`, `mlx_last_error`, RSS/PID).
+- Внешняя страховка: при желании отдельный LaunchAgent `com.alex.voiceinput.mlx` с `KeepAlive` (если процесс должен выживать независимо от Rust-сервера); основной вариант MVP — супервизор внутри Rust-сервера, чтобы один владелец конфигурации/модели и предсказуемый рестарт. Если MLX-сервер долго не поднимается — промпты не теряются: финальный проход повторяется после `ready` (аудио уже в буфере/$DATA); опционально CPU-fallback через тот же трейт.
+- Смена модели: конфиг `[asr].mlx_model`/`mlx_pack`/`allowed_languages` и перезагрузка через `/v1/models` (load/unload/LRU); после смены — прогрев, проверка поддерживаемых языков/возможностей (streaming/timestamps/VAD) и health. Интерфейс `/v1/audio/transcriptions` и `/v1/realtime` единый для TinyASR/Whisper/Qwen3-ASR/Parakeet в `mlx-audio`.
 
 ### 2.2 Права macOS и локальная сеть
 
@@ -127,17 +141,29 @@ db_path = ""                 # пусто = $DATA/voiceinput.sqlite3
 log_dir = ""
 
 [asr]
-engine = "tinyasr"
+engine = "mlx_audio"         # основной путь: "mlx_audio" | резерв/эталон: "tinyasr_cpu"
+mlx_base_url = "http://127.0.0.1:8731"   # локальный mlx-audio.server на MacBook (не Mac Studio)
+mlx_model = "TelegramMessenger/TinyASR"  # HF-репозиторий весов (кэшируется, закрепить ревизию/SHA)
+mlx_pack = "en-ru-uk"        # пак TinyASR; язык выбирается явно (default_language/allowed_languages)
+mlx_pinned_revision = "pinned"   # ревизия HF-репозитория/пака в manifest.json
+mlx_final_beam = 4           # финальный полный проход (generate default beam=4)
+mlx_stream_greedy = true     # live streaming: greedy (без beam)
+mlx_request_timeout_ms = 120000  # таймаут финального прохода/загрузки
+mlx_health_interval_ms = 2000    # период health-check супервизора
+mlx_restart_backoff_ms = 1000    # старт backoff рестарта (экспоненциально до 30 с)
+mlx_max_restarts_per_10min = 10  # защита от циклов рестартов
+mlx_warmup_on_start = true   # прогреть загрузку модели до asr.ready=true
+default_language = "ru"
+allowed_languages = ["ru", "en"]   # uk поддержан моделью, но в UI v1 не показываем
+max_pending_jobs = 16        # очередь финальных проходов
+# --- CPU-эталон/резерв (tinyasr_cpu; не активен при engine="mlx_audio") ---
 model = "en-ru-uk"           # имя папки/файла модели; en-ru-uk.tzf
 model_revision = "pinned"    # в manifest.json фиксируется commit/SHA-256
 threads = 2                  # tinyasr_set_threads(models, N); 2 достаточно для 1–2 потоков
 stream_beam = 0              # 0 = default tinyasr для потокового режима (greedy), см. 02
 final_beam = 4               # полный второй проход
 low_cpu_streaming = true     # флаг low_cpu для стриминговых сессий
-max_live_sessions = 2        # одновременно активных потоковых ASR-сессий
-max_pending_jobs = 16        # очередь финальных проходов
-default_language = "ru"
-allowed_languages = ["ru", "en"]   # uk поддержан моделью, но в UI v1 не показываем
+max_live_sessions = 2        # одновременно активных потоковых ASR-сессий (CPU-резерв)
 session_rotate_ms = 480000   # 8 мин: перезапуск live-сессии в тишине (см. 03)
 silence_rotate_ms = 120000   # тишина > 2 мин → ротация сессии
 
@@ -249,14 +275,18 @@ ambient_enabled = false      # задел под Pi 5 хаб; в MVP false
 - При `bind=127.0.0.1` mDNS можно оставить (рекламируется локально, но Windows не достучится); предупредить в логе.
 - `lan_policy="trusted_subnets"`: если ни один адрес локальных интерфейсов не входит в `trusted_subnets` — сервер привязывается только к `127.0.0.1` с предупреждением в логе и `/api/v1/status`; пустой `trusted_subnets` при этой политике — тоже только loopback.
 
-## 5. Модели TinyASR
+## 5. Модели TinyASR (скачивание с Hugging Face, кэш, закрепление)
 
-Источники: HuggingFace `TelegramMessenger/TinyASR` (файлы `models/en-ru-uk.tzf.gz`, `models/silero_vad.onnx.gz`, `models/tinypar.tpar.gz`) и/или репозиторий `dkaraush/tinyasr` (включает `models/`). Для воспроизводимости:
-- Зафиксировать в `server/pinned-tinyasr.toml` (или `manifest.json`): git commit крейта `dkaraush/tinyasr`, URL и SHA-256 сжатых файлов + распакованных, дата. Скачивание только по HTTPS с проверкой SHA-256; распаковка gzip потоково на диск (без больших RAM-буферов); атомарная запись (`.tmp` → rename). Повторный запуск проверяет хэши; при несовпадении — ошибка `model_corrupt`.
-- Требуемые файлы MVP: `en-ru-uk.tzf` (~распакованная модель INT4), `silero_vad.onnx` (обязателен для сессий/файлового прохода), `tinypar.tpar` (опционально, абзацы; по умолчанию включить если скачан). `tinylid.bin` — опционально (не используем в MVP для коротких команд).
-- Загрузка в память: один раз при старте (в фоне до готовности? Рекомендуется: загрузить модель синхронно в blocking-потоке до открытия порта или открыть порт раньше и отвечать `asr_ready=false`/`asr_not_ready` до готовности; предпочтительно второе, чтобы не рвать соединения при старте; в `/status` видно `asr.ready`). Время загрузки модели — доли секунды–секунды; логировать.
-- Проверка после загрузки: `tinyasr_lang_count` и список языков (должны включать ru, en); `tinyasr_chunk_ms`; логировать версию библиотеки `tinyasr_version()` (ожидается 10 для текущего API; зафиксировать в manifest).
-- Модель и VAD загружаются через `tinyasr_load_file(asr_path, vad_path, err, err_len)` (C API) или соответствующий Rust API; пути в `$DATA/models/…`. Никаких сетевых обращений во время работы после первичного скачивания (модели локальны).
+Основной путь — **MLX-сервер `mlx-audio`**, который загружает оригинальные веса TinyASR с Hugging Face через `huggingface_hub`:
+- Репозиторий `TelegramMessenger/TinyASR`, файл **`models/en-ru-uk.tzf.gz`** (~31.9 MiB; пак en/ru/uk, язык выбирается явно `ru`/`en`). Для языка `ru`/`en` скачивается один и тот же пак `en-ru-uk`; токен HF не нужен (публичный репо, Apache-2.0).
+- Кэш: по умолчанию `~/.cache/huggingface/hub` (или `$DATA/mlx-cache` через `HF_HOME`/`HF_HUB_CACHE`); первый запуск требует интернет, далее офлайн. В манифесте (`$DATA/models/manifest.json`) закрепить: ревизию HF-репо/пака (`revision`/commit), SHA-256 файла `.tzf.gz`, версию `mlx-audio` и дату скачивания; уметь грузить локальный файл `.tzf.gz` из `$DATA/models/hf/` для офлайна и воспроизводимости; после скачивания — `HF_HUB_OFFLINE=1` (никаких сетевых обращений во время работы).
+- Установка: `scripts/install.sh` создаёт `$DATA/mlx-venv` (Python ≥3.11) и ставит `mlx-audio[stt,server]` (MLX, FastAPI/uvicorn); `voice-input-server models fetch` префетчит выбранный пак и пишет манифест; `--force` — перекачать/перепроверить хэши. Проверка после старта сервера: `/v1/models` показывает загруженную модель; язык/пак проверить через запрос/конфиг (`allowed_languages ⊆ языков пака`).
+- Серверный VAD для streaming-эндпоинта (если используется realtime с VAD) — отдельная модель `mlx-community/silero-vad` из `mlx-audio`; для финального прохода достаточно пака TinyASR.
+- Сторонние одноразовые MLX-порты (`Axiomorph-TinyASR-en-ru-uk-MLX`, `joeynyc/TinyASR-MLX-*`, `AMAImediacom/TinyASR-MLX-fp16`) в MVP не используем: основной путь — встроенная поддержка TinyASR в `mlx-audio`.
+
+CPU-эталон/резерв (`tinyasr_cpu`, если включён `engine="tinyasr_cpu"`):
+- Источники: HuggingFace `TelegramMessenger/TinyASR` (файлы `models/en-ru-uk.tzf.gz`, `models/silero_vad.onnx.gz`, `models/tinypar.tpar.gz`) и/или репозиторий `dkaraush/tinyasr` (включает `models/`). Зафиксировать в `manifest.json`: git commit крейта `dkaraush/tinyasr`, URL и SHA-256 сжатых/распакованных файлов, дата; скачивание по HTTPS с проверкой SHA-256, потоковая распаковка gzip, атомарная запись; проверка хэшей при запуске (`model_corrupt` при несовпадении).
+- Файлы: `en-ru-uk.tzf` (~распакованная INT4-модель), `silero_vad.onnx` (обязателен для сессий/файлового прохода), `tinypar.tpar` (опционально), `tinylid.bin` (опционально). Загрузка через `tinyasr_load_file`; проверить `tinyasr_lang_count`/языки (ru, en), `tinyasr_chunk_ms`, версию ABI (`tinyasr_version()` ожидается 10); `asr.ready=false`/`asr_not_ready` до готовности.
 - Обновление модели — вручную (`models fetch --force`) при остановленном сервере или с рестартом LaunchAgent; в MVP без автообновления.
 
 ## 6. `doctor` и диагностика
@@ -265,7 +295,8 @@ ambient_enabled = false      # задел под Pi 5 хаб; в MVP false
 - версия бинарника/протокола, платформа/архитектура;
 - наличие и права `config.toml`, валидность, наличие токенов (не печатать значения, только «set»);
 - свободный порт 8720 / возможность bind на `0.0.0.0` и `127.0.0.1`; при `lan_policy="trusted_subnets"` — попадает ли текущая сеть в доверенные (иначе «только loopback»);
-- наличие моделей, SHA-256, размеры, языки модели (если удаётся загрузить), ожидаемая версия tinyasr ABI;
+- наличие моделей, SHA-256, размеры, языки модели (если удаётся загрузить), ожидаемая версия tinyasr ABI (для CPU-резерва);
+- MLX-сервер: порт 8731 на loopback, `GET /v1/models` отвечает, модель `TelegramMessenger/TinyASR` загружена/пак `en-ru-uk`, `mlx-audio` установлен в `$DATA/mlx-venv`, HF-кэш/локальная копия пака и SHA-256 в манифесте, версия `mlx-audio`/`mlx`, наличие `python`; статус процесса/рестартов;
 - БД: файл существует, миграции применены, `PRAGMA integrity_check`, размер WAL;
 - диск: свободное место ≥ `min_free_disk_mb`, права на запись в `audio/tmp`;
 - mDNS: регистрация сервиса (попытка зарегистрировать/разрегистрировать);
@@ -279,8 +310,8 @@ ambient_enabled = false      # задел под Pi 5 хаб; в MVP false
 
 - `tracing` JSON или компактный текстовый формат с полями: `ts`, `level`, `module`, `event`, `conn_id`, `role`, `client_id`/`device_id`, `stream_id`, `prompt_id`, `code`, `duration_ms`. Токены/аудио/тексты — не логировать (кроме `logging.log_transcripts=true` на debug).
 - Ротация: `tracing-appender` daily в `$DATA/logs/server.log.YYYY-MM-DD`, хранить 14 файлов; stdout — в `launchd.out.log` (можно отключить дублирование).
-- Метрики (внутренние счетчики в `/api/v1/status`): uptime, active ws clients/pucks, active prompt, prompts total, archive bytes, ASR jobs queued, average final pass ms (rolling), last error. Без внешних зависимостей (без Prometheus в MVP).
-- Healthcheck для launchd не нужен (KeepAlive по exit); при зависании добавить watchdog-таймер на 5 с? В MVP не обязателен; предусмотреть позже.
+- Метрики (внутренние счетчики в `/api/v1/status`): uptime, active ws clients/pucks, active prompt, prompts total, archive bytes, ASR jobs queued, average final pass ms (rolling), last error, а также `asr.ready`, `asr_backend` (`mlx_audio`/`tinyasr_cpu`), `mlx_pid`, `mlx_restarts`, `mlx_last_error`, RSS/PID MLX-процесса. Без внешних зависимостей (без Prometheus в MVP).
+- Healthcheck для launchd не нужен (KeepAlive по exit); watchdog MLX-сервера — обязательный таймер супервизора (health раз в `mlx_health_interval_ms`, рестарт с backoff, лог в `$DATA/logs/mlx-audio.log`). Для зависшего Rust-сервера предусмотреть позже отдельный watchdog-таймер на 5 с.
 
 ## 8. Обновление/эксплуатация (Runbook)
 

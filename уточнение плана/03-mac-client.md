@@ -4,12 +4,12 @@
 
 Файлы для чтения (только эти; если нет доступа к workspace — я приложу их следом):
 - `PLAN.md` — контекст, требования §4, решения §5, сценарии §6, риски §8
-- `protocol/PLAN.md`, `protocol/01-transport-auth.md`, `protocol/02-audio-frames.md`, `protocol/03-ws-messages.md`, `protocol/04-http-api.md`
-- `mac-client/PLAN.md`
-- `mac-client/01-app-ui-dock-tray.md`
-- `mac-client/02-audio-capture.md`
-- `mac-client/03-activity-hotkeys-injection.md`
-- `mac-client/04-contracts-tests.md`
+- `план работы/protocol/PLAN.md`, `план работы/protocol/01-transport-auth.md`, `план работы/protocol/02-audio-frames.md`, `план работы/protocol/03-ws-messages.md`, `план работы/protocol/04-http-api.md`
+- `план работы/mac-client/PLAN.md`
+- `план работы/mac-client/01-app-ui-dock-tray.md`
+- `план работы/mac-client/02-audio-capture.md`
+- `план работы/mac-client/03-activity-hotkeys-injection.md`
+- `план работы/mac-client/04-contracts-tests.md`
 
 Режим экономии: думай про себя, рассуждения в ответ не включай. Не пересказывай файлы, не цитируй длиннее 8 слов, не пиши вступление/выводы/код/полные абзацы. Ответ — только итоговая таблица. Максимум 8 замечаний (самые важные), одно замечание = строка ≤ 30 слов. Если замечаний нет — ответь одной строкой `OK: замечаний нет`.
 

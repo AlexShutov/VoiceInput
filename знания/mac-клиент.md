@@ -1,6 +1,6 @@
 # Клиент macOS (VoiceInput.app)
 
-План: `mac-client/PLAN.md`, `01-app-ui-dock-tray.md`, `02-audio-capture.md`, `03-activity-hotkeys-injection.md`, `04-contracts-tests.md`.
+План: `план работы/mac-client/PLAN.md`, `план работы/mac-client/01-app-ui-dock-tray.md`, `план работы/mac-client/02-audio-capture.md`, `план работы/mac-client/03-activity-hotkeys-injection.md`, `план работы/mac-client/04-contracts-tests.md`.
 
 ## Назначение
 
@@ -23,5 +23,5 @@
 
 ## Права и риски
 
-- TCC: Microphone и Accessibility; при первом входящем LAN-соединении возможен запрос «Локальная сеть» (см. риски `PLAN.md` §8).
-- Контракты Rust, события, тесты и приёмка — `mac-client/04-contracts-tests.md`.
+- TCC: Microphone и Accessibility; при первом входящем LAN-соединении возможен запрос «Локальная сеть» (см. риски `план работы/PLAN.md` §8).
+- Контракты Rust, события, тесты и приёмка — `план работы/mac-client/04-contracts-tests.md`.
