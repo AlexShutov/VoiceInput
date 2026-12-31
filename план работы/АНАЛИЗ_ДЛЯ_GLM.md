@@ -110,7 +110,7 @@ PY="$HOME/Library/Application Support/VoiceInputServer/mlx-venv/bin/python"
 
 ## 10. Обновление после внедрения persistent `/v1/realtime` (2026-12-31, перед анализом GLM)
 
-См. также более поздний документ `план работы/ПЛАН_ПУЛА_MLX_ДЛЯ_ГЛМ5.md` — актуальная сводка состояния и план пула MLX-слотов (раздел 2 этого файла частично устарел до перехода на persistent streaming).
+См. также более поздние документы: `план работы/ПЛАН_ПУЛА_MLX_ДЛЯ_ГЛМ5.md` (план пула MLX, обновлён после `ОТЧЁТ_ГЛМ5_ПУЛ_MLX.md`) и `план работы/ПЛАН_ВСЕЙ_СИСТЕМЫ_ДЛЯ_ГЛМ5.md` (сводный план всей системы для ревью, включая шайбу и Windows); раздел 2 этого файла частично устарел до перехода на persistent streaming.
 - Live-путь сервера переведён с `/v1/audio/transcriptions/realtime` на `/v1/realtime?model=...&language=ru` (постоянная TinyASR `StreamingSession.feed()/step()`, manual commit), язык пропатчен в venv скриптом `server/scripts/patch_mlx_realtime_language.py`; старый partial-патч больше не используется live.
 - В `MlxAsrStream`: дельты дают `Partial{preview_only:true}`, авторитетные снимки каждые ~260 мс — `Partial{preview_only:false}` для команд/preview, `finish()` шлёт `input_audio_buffer.commit` → `Commit`. Таймстемпы слов — по контрольным точкам дельт с компенсацией ~0.6 с задержки streaming.
 - Replay 01a2ccd8 после перехода: PASS, 170 preview-обновлений мелкими порциями (~0.25 с), стоп ~1.56 с, финал совпал с историей (0.98), обрыва нет. `real_mlx` тесты зелёные.
