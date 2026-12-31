@@ -36,7 +36,7 @@
   },
   "capture": {
     "device_id": null,
-    "keep_mic_warm": true,
+    "mic_warm_policy": "ac_only",
     "pre_roll_ms": 250,
     "archive_ring_ms": 330000,
     "archive_upload_enabled": true

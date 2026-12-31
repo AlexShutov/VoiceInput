@@ -31,7 +31,7 @@ pub struct StreamPipe {
 5. Если есть `live_asr` — положить моно-фрагмент в очередь потребителя ASR (`AsrFeed`, bounded `max_queued_audio_ms`); воркер ASR отправляет его в сессию (батч 20 мс), получает `AsrEvent`; события передаются в `CommandsDetector` и в накопление live-слов для fallback. При переполнении `AsrFeed` — пропустить старшее аудио, пометить `DISCONTINUITY` и перезапустить ASR-сегмент (архив/запись не затрагиваются).
 6. Обновить `last_speech_at_ms` по `commit`/`partial`/`eou`.
 
-Порядок обработки строго последовательный **на один поток** (актор `StreamActor` с mpsc-каналом), чтобы не гоняться за буферы/таймлайн. Сетевые задачи лишь отправляют кадр в канал актора. Канал «сетевая задача → актор» — без отбрасывания (ёмкость ≥ `max_prompt_ms + 10 с` аудио): валидные кадры всегда доходят до кольца/буфера записи. Отставание потребителя ASR обрабатывается отдельно: `AsrFeed` с ограниченной очередью (`max_queued_audio_ms`) пропускает старшее аудио и инициирует `DISCONTINUITY`-перезапуск ASR-сессии, не затрагивая архив.
+Порядок обработки строго последовательный **на один поток** (актор `StreamActor` с mpsc-каналом), чтобы не гоняться за буферы/таймлайн. Сетевые задачи лишь отправляют кадр в канал актора. Канал «сетевая задача → актор» — без отбрасывания (ёмкость ≥ `max_prompt_ms + pre_roll_max_ms + 60 с resume-буфера + 10 с`, т.е. ~371 с аудио): валидные кадры всегда доходят до кольца/буфера записи. Отставание потребителя ASR обрабатывается отдельно: `AsrFeed` с ограниченной очередью (`max_queued_audio_ms`) пропускает старшее аудио и инициирует `DISCONTINUITY`-перезапуск ASR-сессии, не затрагивая архив.
 
 ## 2. Таймлайн и кольцевые буферы
 
@@ -49,7 +49,7 @@ pub struct PcmRing {
     pub first_sample: u64,         // глобальный сэмпл первого элемента
 }
 ```
-- `capacity_mono = max(prompt_max_ms, 15000) * 16` сэмплов? Для кольца достаточно 15–30 с (обрезка старта команды происходит с задержкой ≤ 1–2 с, а кнопочный override — ≤ 1 с). Для записи используется отдельный `RecordingBuffer` ограниченный `max_prompt_ms * 16000` (+ pre-roll); кольцо нужно только для старта/override/реконнекта. Выбрать `ring_capacity_ms = 30000` (30 с моно = 1.92 МБ f32; stereo 3.84 МБ i16) — безопасно и дёшево.
+- Кольцо: `ring_capacity_ms = 30000` (30 с моно 1.92 МБ f32 / stereo 3.84 МБ i16) — только для старта/override/реконнекта; обрезка старта команды ≤1–2 с. Запись — отдельный `RecordingBuffer` с `max_samples = (max_prompt_ms + pre_roll_max_ms) * 16000` (учтён pre-roll; при достижении — финализация `recording_too_long`, хвост обрезается).
 - `RecordingBuffer`:
 ```rust
 pub struct RecordingBuffer {
@@ -61,7 +61,7 @@ pub struct RecordingBuffer {
     pub mono_base_sample: u64,
     pub raw_stereo: Option<Vec<i16>>, // только шайба, для архива
     pub raw_stereo_base_sample: u64,
-    pub max_samples: usize,        // max_prompt_ms * 16000
+    pub max_samples: usize,        // (max_prompt_ms + pre_roll_max_ms) * 16000
     pub discontinuities: Vec<SampleRange>,
     pub language: Language,
     pub activation: Activation,
@@ -223,7 +223,7 @@ pub struct ActiveDictation {
 **Override в активном commands-потоке (кнопка на шайбе или хоткей клиента при уже идущем `capture.start`):**
 - Старт: `button {action:"tap"}` (toggle: записи нет) или `button {action:"down"}` (hold) — см. `protocol/03` §1.6a; клиент шлёт тот же тип сообщения. Сервер запоминает `trigger_sample = timeline.last_sample_end` (последний полученный сэмпл; фактическое нажатие было чуть раньше, но pre-roll покрывает) и `press_id`.
 - `record_start = max(0, trigger_sample - pre_roll_ms_puck_or_client*16)`; аудио берётся из кольца потока (последние pre_roll мс) и далее из новых кадров; запись идёт в `RecordingBuffer` параллельно с продолжением commands-потока. Команды во время override-записи не парсятся.
-- Стоп: повторный `tap` либо `up` с тем же `press_id` (повторный `tap` во время записи, начатой кнопкой, всегда останавливает): `trigger_up_sample = timeline.last_sample_end`; `record_end = trigger_up_sample + tail_grace_ms*16` — сервер ждёт, пока таймлайн потока дойдёт до этой отметки (продолжая принимать кадры), затем обрезает и финализирует. Если поток оборвался раньше — `source_lost` с grace (§4.5), затем финализация по последнему сэмплу (`truncated=true`).
+- Стоп: повторный `tap` либо `up` с тем же `press_id` (для клиента в `both` — двойной тап шлёт `tap`; у шайбы на USB кнопка запись не запускает, на батарее toggle): `trigger_up_sample = timeline.last_sample_end`; `record_end = trigger_up_sample + tail_grace_ms*16` — сервер ждёт, пока таймлайн потока дойдёт до этой отметки (продолжая принимать кадры), затем обрезает и финализирует. Если поток оборвался раньше — `source_lost` с grace (§4.5), затем финализация по последнему сэмплу (`truncated=true`).
 - После финализации override сервер возвращается в Listening на том же потоке (если источник всё ещё выбран активным и commands включены).
 - Если в момент override пришёл `audio.end`/сон шайбы — запись финализируется по последнему сэмплу; поток закрывается.
 
