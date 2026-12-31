@@ -1,0 +1,551 @@
+use super::{EngineCmd, FinalizeDone, FinalizeOutcome, FinalizingMeta};
+use crate::archive::{ArchiveAssets, ArchiveError, ArchiveManager};
+use crate::asr::{AsrService, BiasContext, FileOptions, Word, words_from_text_span};
+use crate::audio::commands::{normalize_word, token_matches, tokenize_phrase};
+use crate::config::Config;
+use crate::db::{ArchiveRecord, Db, FinalizeWrite, TranscriptWrite, WordRecord};
+use crate::util::now_ms;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use voiceinput_protocol::NewId;
+use voiceinput_protocol::msg::{DeliveryStatus, ErrorDetail, PromptStatus};
+
+#[allow(clippy::too_many_arguments)]
+pub async fn finalize_task(
+    cfg: Arc<Config>,
+    db: Arc<Db>,
+    archive: Arc<ArchiveManager>,
+    asr: Arc<AsrService>,
+    meta: FinalizingMeta,
+    slice: crate::audio::recording::BufferSlice,
+    pre_error: Option<(String, String)>,
+    mut warnings: Vec<String>,
+    cmd_tx: mpsc::Sender<EngineCmd>,
+) {
+    let now_run = now_ms();
+    let duration_ms = slice.mono.len() as u64 * 1000 / 16_000;
+    let mut meta = meta;
+    meta.duration_ms = duration_ms;
+
+    if duration_ms < cfg.dictation.min_prompt_ms {
+        warnings.push("empty_audio".into());
+        let error = ErrorDetail::new("empty_audio", "recording shorter than min_prompt_ms");
+        let _ = db.mark_prompt_cancelled(&meta.prompt_id, "empty_audio", now_run);
+        let outcome = FinalizeOutcome {
+            status: PromptStatus::Cancelled,
+            transcript_id: None,
+            text: None,
+            language: meta.language.clone(),
+            duration_ms,
+            archived: false,
+            archive_upload_expected: false,
+            error: Some(error),
+            warnings,
+            delivery_provisional: DeliveryStatus::NotRequired,
+            ended_at_ms: now_run,
+        };
+        let _ = cmd_tx
+            .send(EngineCmd::FinalizeDone(Box::new(FinalizeDone {
+                meta,
+                outcome,
+            })))
+            .await;
+        return;
+    }
+
+    // Archive (FLAC + asr_mono.wav) in blocking pool.
+    let archive_clone = archive.clone();
+    let prompt_id = meta.prompt_id.clone();
+    let mono = slice.mono.clone();
+    let stereo = slice.stereo.clone();
+    let keep_asr = cfg.storage.keep_asr_audio;
+    let archive_res = tokio::task::spawn_blocking(move || {
+        archive_clone.write_stream_archive(&prompt_id, &mono, stereo.as_deref(), keep_asr)
+    })
+    .await
+    .unwrap_or_else(|e| Err(ArchiveError::Storage(format!("archive task join: {e}"))));
+
+    let assets: Option<ArchiveAssets> = match archive_res {
+        Ok(a) => Some(a),
+        Err(e) => {
+            warnings.push(format!("archive_error:{e}"));
+            tracing::warn!(prompt_id = %meta.prompt_id, error = %e, "archive write failed");
+            None
+        }
+    };
+
+    if assets.is_none() {
+        let error = ErrorDetail::new("storage_error", "failed to write archive");
+        let _ = db.mark_prompt_failed(&meta.prompt_id, "storage_error", now_run);
+        let outcome = FinalizeOutcome {
+            status: PromptStatus::Failed,
+            transcript_id: None,
+            text: None,
+            language: meta.language.clone(),
+            duration_ms,
+            archived: false,
+            archive_upload_expected: false,
+            error: Some(error),
+            warnings,
+            delivery_provisional: DeliveryStatus::NotRequired,
+            ended_at_ms: now_run,
+        };
+        let _ = cmd_tx
+            .send(EngineCmd::FinalizeDone(Box::new(FinalizeDone {
+                meta,
+                outcome,
+            })))
+            .await;
+        return;
+    }
+    let assets = assets.unwrap();
+    let archive_record = ArchiveRecord {
+        source: assets.archive.source.clone(),
+        path_rel: assets.archive.path_rel.clone(),
+        codec: assets.archive.codec.clone(),
+        sample_rate: assets.archive.sample_rate,
+        channels: assets.archive.channels,
+        bits: assets.archive.bits,
+        duration_ms: assets.archive.duration_ms,
+        size_bytes: assets.archive.size_bytes,
+        sha256: assets.archive.sha256.clone(),
+    };
+    let asr_audio_path = assets.asr_mono.as_ref().map(|m| m.path_rel.clone());
+
+    // Final ASR pass with retries.
+    let pcm: Arc<[f32]> = Arc::from(slice.mono.clone());
+    let opts = FileOptions {
+        language: meta.language.clone(),
+        beam: cfg.asr.final_beam,
+        context: BiasContext {
+            keywords: cfg.asr.bias.keywords.clone(),
+            score: cfg.asr.bias.score,
+        },
+    };
+    let mut final_result: Option<crate::asr::FileTranscript> = None;
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        let timeout_ms = cfg
+            .asr
+            .mlx_request_timeout_ms
+            .max(5_000)
+            .saturating_add(duration_ms.min(60_000));
+        let res = tokio::time::timeout(
+            std::time::Duration::from_millis(timeout_ms),
+            asr.transcribe_file(pcm.clone(), opts.clone()),
+        )
+        .await;
+        match res {
+            Ok(Ok(ft)) if !ft.text.trim().is_empty() || !ft.words.is_empty() => {
+                final_result = Some(ft);
+                break;
+            }
+            Ok(Ok(_)) => {
+                last_err = "empty transcript".into();
+            }
+            Ok(Err(e)) => {
+                last_err = e.message;
+            }
+            Err(_) => {
+                last_err = "asr timeout".into();
+            }
+        }
+        if attempt < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(300 * (attempt as u64 + 1))).await;
+        }
+    }
+
+    let (text, words, transcript_source, status, error, transcript_id) = match final_result {
+        Some(ft) => {
+            let (cleaned_text, cleaned_words) = clean_final_words(
+                &ft.text,
+                &ft.words,
+                &meta.start_phrase_span,
+                &meta.stop_phrase_span,
+                &cfg.dictation.commands,
+                &cfg.dictation.stop_commands,
+                cfg.dictation.command_fuzzy_max_distance,
+            );
+            if cleaned_text.trim().is_empty() {
+                // Try live fallback if any.
+                if let Some((fb_text, fb_words)) = meta
+                    .live_fallback
+                    .clone()
+                    .filter(|(t, _)| !t.trim().is_empty())
+                {
+                    warnings.push("asr_empty_fallback_live".into());
+                    let tid = NewId::generate().to_string();
+                    (
+                        fb_text,
+                        records_to_words(&fb_words),
+                        "live_fallback".to_string(),
+                        PromptStatus::Ready,
+                        pre_error.map(|(c, m)| ErrorDetail::new(c, m)),
+                        Some(tid),
+                    )
+                } else {
+                    warnings.push(format!("asr_error:{last_err}"));
+                    (
+                        String::new(),
+                        Vec::new(),
+                        "final_pass".to_string(),
+                        PromptStatus::Failed,
+                        Some(ErrorDetail::new(
+                            "asr_error",
+                            format!("empty transcript: {last_err}"),
+                        )),
+                        None,
+                    )
+                }
+            } else {
+                let tid = NewId::generate().to_string();
+                (
+                    cleaned_text,
+                    cleaned_words,
+                    "final_pass".to_string(),
+                    PromptStatus::Ready,
+                    pre_error.map(|(c, m)| ErrorDetail::new(c, m)),
+                    Some(tid),
+                )
+            }
+        }
+        None => {
+            if let Some((fb_text, fb_words)) = meta
+                .live_fallback
+                .clone()
+                .filter(|(t, _)| !t.trim().is_empty())
+            {
+                warnings.push("asr_error_fallback_live".into());
+                warnings.push(format!("asr_error:{last_err}"));
+                let tid = NewId::generate().to_string();
+                (
+                    fb_text,
+                    records_to_words(&fb_words),
+                    "live_fallback".to_string(),
+                    PromptStatus::Ready,
+                    pre_error.map(|(c, m)| ErrorDetail::new(c, m)),
+                    Some(tid),
+                )
+            } else {
+                warnings.push(format!("asr_error:{last_err}"));
+                (
+                    String::new(),
+                    Vec::new(),
+                    "final_pass".to_string(),
+                    PromptStatus::Failed,
+                    Some(ErrorDetail::new("asr_error", last_err)),
+                    None,
+                )
+            }
+        }
+    };
+
+    let mut word_records: Vec<WordRecord> = words_to_records(&words, duration_ms);
+    if word_records.is_empty() && !text.is_empty() {
+        word_records = words_from_text_span(&text, 0, (duration_ms * 16).max(1600), 16_000)
+            .into_iter()
+            .map(|w| WordRecord {
+                text: w.text,
+                start_ms: (w.start_s * 1000.0).round().max(0.0) as u64,
+                end_ms: (w.end_s * 1000.0).round().max(0.0) as u64,
+            })
+            .collect();
+    }
+
+    let delivery_status = if status == PromptStatus::Ready {
+        if meta.target_client_id.is_some() {
+            DeliveryStatus::Pending
+        } else {
+            DeliveryStatus::NoTarget
+        }
+    } else {
+        DeliveryStatus::NotRequired
+    };
+    let error_code = error.as_ref().map(|e| e.code.clone());
+    let transcript = if status == PromptStatus::Ready && transcript_id.is_some() {
+        Some(TranscriptWrite {
+            id: transcript_id.clone().unwrap(),
+            prompt_id: meta.prompt_id.clone(),
+            model: asr.info().model_name,
+            language: meta.language.clone(),
+            text: text.clone(),
+            words: word_records,
+            source: transcript_source.clone(),
+            created_at_ms: now_run,
+            updated_at_ms: now_run,
+        })
+    } else {
+        None
+    };
+    let warnings_json = if warnings.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&warnings).ok()
+    };
+    let metadata_json = serde_json::to_string(&serde_json::json!({
+        "target_reason": meta.target_reason,
+        "started_by": meta.started_by_name,
+        "trim_warnings": meta.trim_warnings,
+    }))
+    .ok();
+    let finalize_write = FinalizeWrite {
+        id: meta.prompt_id.clone(),
+        status,
+        truncated: meta.truncated,
+        ended_at_ms: now_run,
+        duration_ms,
+        delivery_status,
+        delivery_error: match delivery_status {
+            DeliveryStatus::NoTarget => Some("no_target".into()),
+            _ => None,
+        },
+        archive: Some(archive_record),
+        archive_mismatch: false,
+        asr_audio_path,
+        asr_model: Some(asr.info().model_name),
+        asr_transcript_source: Some(transcript_source.clone()),
+        error_code,
+        warnings_json,
+        metadata_json,
+        transcript,
+        updated_at_ms: now_run,
+    };
+    if let Err(e) = db.finalize_prompt(&finalize_write) {
+        tracing::error!(prompt_id = %meta.prompt_id, error = %e, "db finalize failed");
+    }
+    let outcome = FinalizeOutcome {
+        status,
+        transcript_id,
+        text: if status == PromptStatus::Ready {
+            Some(text)
+        } else {
+            None
+        },
+        language: meta.language.clone(),
+        duration_ms,
+        archived: true,
+        archive_upload_expected: status == PromptStatus::Ready && meta.archive_upload_expected,
+        error,
+        warnings,
+        delivery_provisional: delivery_status,
+        ended_at_ms: now_run,
+    };
+    let _ = cmd_tx
+        .send(EngineCmd::FinalizeDone(Box::new(FinalizeDone {
+            meta,
+            outcome,
+        })))
+        .await;
+}
+
+fn records_to_words(recs: &[WordRecord]) -> Vec<Word> {
+    recs.iter()
+        .map(|r| Word {
+            text: r.text.clone(),
+            start_s: r.start_ms as f32 / 1000.0,
+            end_s: r.end_ms as f32 / 1000.0,
+        })
+        .collect()
+}
+
+fn words_to_records(words: &[Word], duration_ms: u64) -> Vec<WordRecord> {
+    words
+        .iter()
+        .map(|w| {
+            let start = (w.start_s.max(0.0) * 1000.0).round() as u64;
+            let mut end = (w.end_s.max(0.0) * 1000.0).round() as u64;
+            if end < start {
+                end = start;
+            }
+            let end_clamped = end.min(duration_ms.max(start));
+            WordRecord {
+                text: w.text.trim().to_string(),
+                start_ms: start.min(duration_ms),
+                end_ms: end_clamped,
+            }
+        })
+        .filter(|w| !w.text.is_empty())
+        .collect()
+}
+
+/// Strip start command phrase words from the beginning and stop phrase words from the end
+/// of the final transcript (guards against slight trim leaks on MLX streaming timestamps).
+pub fn clean_final_words(
+    text: &str,
+    words: &[Word],
+    _start_span: &Option<(u64, u64)>,
+    stop_span: &Option<(u64, u64)>,
+    start_phrases: &[String],
+    stop_phrases: &[String],
+    fuzzy: usize,
+) -> (String, Vec<Word>) {
+    let start_toks: Vec<Vec<String>> = start_phrases
+        .iter()
+        .map(|p| tokenize_phrase(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    let stop_toks: Vec<Vec<String>> = stop_phrases
+        .iter()
+        .map(|p| tokenize_phrase(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut ws: Vec<Word> = words.to_vec();
+    // Also fallback: if no words provided but text has tokens, synthesize placeholder words
+    if ws.is_empty() && !text.trim().is_empty() {
+        let n = text.split_whitespace().count();
+        if n > 0 {
+            for (i, t) in text.split_whitespace().enumerate() {
+                ws.push(Word {
+                    text: t.to_string(),
+                    start_s: i as f32 * 0.1,
+                    end_s: (i + 1) as f32 * 0.1,
+                });
+            }
+        }
+    }
+    let norm = |w: &Word| normalize_word(&w.text);
+    // strip leading start phrases (at most 2 repeats)
+    for _ in 0..2 {
+        let mut matched_len = 0usize;
+        for phrase in &start_toks {
+            if phrase.len() <= ws.len() && phrase_matches_at(&ws, 0, phrase, fuzzy, &norm) {
+                matched_len = phrase.len();
+                break;
+            }
+        }
+        if matched_len == 0 {
+            break;
+        }
+        ws.drain(..matched_len);
+    }
+    // strip trailing stop phrases
+    for _ in 0..2 {
+        let mut matched_len = 0usize;
+        for phrase in &stop_toks {
+            if phrase.len() <= ws.len() {
+                let start = ws.len() - phrase.len();
+                if phrase_matches_at(&ws, start, phrase, fuzzy, &norm) {
+                    matched_len = matched_len.max(phrase.len());
+                }
+            }
+        }
+        if matched_len == 0 {
+            break;
+        }
+        let new_len = ws.len() - matched_len;
+        ws.truncate(new_len);
+    }
+    // Approximate live timestamps can leave a prefix or suffix of the stop phrase at the
+    // tail of the trimmed audio (usually just "конец"). Strip that partial leak too; only
+    // do this when stop_span is present so auto-stop prompts keep legitimate trailing words.
+    if stop_span.is_some() {
+        for _ in 0..2 {
+            let mut matched_len = 0usize;
+            for phrase in &stop_toks {
+                if phrase.len() <= 1 || ws.len() < phrase.len() {
+                    continue;
+                }
+                for k in 1..phrase.len() {
+                    if k > ws.len() {
+                        break;
+                    }
+                    let tail_start = ws.len() - k;
+                    let prefix = phrase_matches_at(&ws, tail_start, &phrase[..k], fuzzy, &norm);
+                    let suffix_phrase = &phrase[phrase.len() - k..];
+                    let suffix = (0..k).all(|j| {
+                        let text_tok = norm(&ws[tail_start + j]);
+                        token_matches(&suffix_phrase[j], &text_tok, false, fuzzy)
+                    });
+                    if prefix || suffix {
+                        matched_len = matched_len.max(k);
+                    }
+                }
+            }
+            if matched_len == 0 {
+                break;
+            }
+            let new_len = ws.len() - matched_len;
+            ws.truncate(new_len);
+        }
+    }
+    let cleaned_text = ws
+        .iter()
+        .map(|w| w.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (cleaned_text, ws)
+}
+
+fn phrase_matches_at<F: Fn(&Word) -> String>(
+    ws: &[Word],
+    start: usize,
+    phrase: &[String],
+    fuzzy: usize,
+    norm: &F,
+) -> bool {
+    for (k, pt) in phrase.iter().enumerate() {
+        let text_tok = norm(&ws[start + k]);
+        if !token_matches(pt, &text_tok, k == 0, fuzzy) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(text: &str) -> Word {
+        Word {
+            text: text.into(),
+            start_s: 0.0,
+            end_s: 0.1,
+        }
+    }
+
+    #[test]
+    fn clean_final_strips_full_and_partial_stop_leak() {
+        let starts = vec!["начало промпта".to_string()];
+        let stops = vec!["конец промпта".to_string(), "конец промта".to_string()];
+        let words = vec![w("Открой"), w("файл"), w("настроек."), w("конец")];
+        let (text, cleaned) = clean_final_words(
+            "Открой файл настроек. конец",
+            &words,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "Открой файл настроек.");
+        assert_eq!(cleaned.len(), 3);
+    }
+
+    #[test]
+    fn clean_final_keeps_legit_trailing_word_without_stop_span() {
+        let starts = vec!["начало промпта".to_string()];
+        let stops = vec!["конец промпта".to_string()];
+        let words = vec![w("Это"), w("конец")];
+        let (text, _) = clean_final_words("Это конец", &words, &None, &None, &starts, &stops, 1);
+        assert_eq!(text, "Это конец");
+    }
+
+    #[test]
+    fn clean_final_strips_partial_stop_suffix() {
+        let starts = vec!["начало промпта".to_string()];
+        let stops = vec!["конец промпта".to_string()];
+        let words = vec![w("Привет"), w("мир"), w("промпта")];
+        let (text, _) = clean_final_words(
+            "Привет мир промпта",
+            &words,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "Привет мир");
+    }
+}
