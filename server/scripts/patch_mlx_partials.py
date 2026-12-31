@@ -18,8 +18,14 @@ def main():
     else:
         path = pathlib.Path.home() / "Library/Application Support/VoiceInputServer/mlx-venv/lib/python3.13/site-packages/mlx_audio/server.py"
     text = path.read_text(encoding="utf-8")
-    if "partial_interval_seconds = 0.8" in text:
+    if "partial_interval_seconds = 1.4" in text:
         print("already patched:", path)
+        return
+    if "partial_interval_seconds = 0.8" in text:
+        text = text.replace("partial_interval_seconds = 0.8", "partial_interval_seconds = 1.4")
+        text = text.replace("len(audio_buffer) - last_partial_size >= int(sample_rate * 0.5)", "len(audio_buffer) - last_partial_size >= int(sample_rate * 0.9)")
+        path.write_text(text, encoding="utf-8")
+        print("updated interval to 1.4s/0.9s:", path)
         return
     backup = path.with_name(path.name + ".bak." + str(int(time.time())))
     shutil.copy2(path, backup)
@@ -27,7 +33,7 @@ def main():
         (
             "        initial_chunk_processed = False  # Track if we've processed the initial chunk\n",
             "        initial_chunk_processed = False  # Track if we've processed the initial chunk\n"
-            "        partial_interval_seconds = 0.8  # VoiceInput: periodic live partial updates\n"
+            "        partial_interval_seconds = 1.4  # VoiceInput: periodic live partial updates\n"
             "        last_partial_time = 0.0\n"
             "        last_partial_size = 0\n",
         ),
@@ -41,7 +47,7 @@ def main():
             "                        and (\n"
             "                            last_partial_size == 0\n"
             "                            or (\n"
-            "                                len(audio_buffer) - last_partial_size >= int(sample_rate * 0.5)\n"
+            "                                len(audio_buffer) - last_partial_size >= int(sample_rate * 0.9)\n"
             "                                and current_time - last_partial_time >= partial_interval_seconds\n"
             "                            )\n"
             "                        )\n",
