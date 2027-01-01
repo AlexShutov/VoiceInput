@@ -1464,6 +1464,25 @@ async fn archive_upload_task(state: Arc<AppState>, prompt_id: String, start: u64
     }
 }
 
+/// Differences live preview in the focused field: keep the common prefix and only
+/// delete/type the differing suffix. Avoids visible erase+retype and O(n^2) typing when
+/// ASR revises earlier words/punctuation as the prompt grows.
+fn live_preview_delta(old: &str, target: &str) -> (usize, String) {
+    if old == target {
+        return (0, String::new());
+    }
+    let old_chars: Vec<char> = old.chars().collect();
+    let target_chars: Vec<char> = target.chars().collect();
+    let common = old_chars
+        .iter()
+        .zip(target_chars.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let delete_chars = old_chars.len().saturating_sub(common);
+    let insert_text: String = target_chars[common..].iter().collect();
+    (delete_chars, insert_text)
+}
+
 async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     let target = payload.text.trim().to_string();
     if target.is_empty() {
@@ -1483,28 +1502,18 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     if already_submitted {
         return;
     }
-    let (delete_chars, insert_text, append_mode) = {
+    let (delete_chars, insert_text) = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.prompt_id.as_deref() != Some(payload.prompt_id.as_str()) {
             let old = std::mem::take(&mut g.inserted);
             g.prompt_id = Some(payload.prompt_id.clone());
             g.submitted = false;
-            if old.is_empty() {
-                (0, target.clone(), false)
-            } else {
-                (old.chars().count(), target.clone(), false)
-            }
-        } else if g.inserted == target {
-            return;
-        } else if g.inserted.is_empty() {
-            (0, target.clone(), true)
-        } else if let Some(suffix) = target.strip_prefix(g.inserted.as_str()) {
-            if suffix.is_empty() {
+            live_preview_delta(&old, &target)
+        } else {
+            if g.inserted == target {
                 return;
             }
-            (0, suffix.to_string(), true)
-        } else {
-            (g.inserted.chars().count(), target.clone(), false)
+            live_preview_delta(&g.inserted, &target)
         }
     };
     let injector = Arc::clone(&state.injector);
@@ -1524,11 +1533,7 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     if report.ok {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.prompt_id.as_deref() == Some(payload.prompt_id.as_str()) {
-            if append_mode {
-                g.inserted.push_str(&insert_text);
-            } else {
-                g.inserted = target.clone();
-            }
+            g.inserted = target.clone();
         }
     } else if report.error.as_deref() == Some("focus_lost")
         && !focus_matches_current(expected_focus.as_ref())
@@ -2140,5 +2145,39 @@ mod focus_tests {
         };
         assert!(no_bundle.matches(&app(111, Some("anything"))));
         assert!(!no_bundle.matches(&app(222, Some("anything"))));
+    }
+}
+
+#[cfg(test)]
+mod preview_delta_tests {
+    use super::*;
+
+    #[test]
+    fn preview_delta_appends_only_suffix() {
+        assert_eq!(
+            live_preview_delta("Открой", "Открой файл"),
+            (0, " файл".to_string())
+        );
+    }
+
+    #[test]
+    fn preview_delta_replaces_changed_suffix_without_full_erase() {
+        let old = "Я тестирую длинный промпт, он растёт";
+        let new = "Я тестирую длинный промпт. Он растёт дальше";
+        let (del, ins) = live_preview_delta(old, new);
+        // common prefix "Я тестирую длинный промпт" -> delete only tail, type new tail
+        assert!(del < old.chars().count());
+        assert_eq!(del, ", он растёт".chars().count());
+        assert_eq!(ins, ". Он растёт дальше");
+    }
+
+    #[test]
+    fn preview_delta_shrinks_when_tail_removed() {
+        assert_eq!(
+            live_preview_delta("начало конец", "начало"),
+            (6, String::new())
+        );
+        assert_eq!(live_preview_delta("", "текст"), (0, "текст".to_string()));
+        assert_eq!(live_preview_delta("текст", "текст"), (0, String::new()));
     }
 }

@@ -87,7 +87,7 @@ fn default_auto_enter_commands() -> Vec<String> {
     .collect()
 }
 fn default_auto_enter_grace() -> u64 {
-    450
+    800
 }
 fn default_fuzzy() -> usize {
     1

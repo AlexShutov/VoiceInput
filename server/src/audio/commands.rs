@@ -357,7 +357,7 @@ pub fn detect_auto_enter_suffix(
 ) -> Option<(u64, u64)> {
     let norm: Vec<(&TimedWord, String)> = words
         .iter()
-        .filter(|w| w.start_sample >= after_sample.saturating_sub(1))
+        .filter(|w| w.end_sample > after_sample)
         .filter_map(|w| {
             let n = normalize_word(&w.text);
             if n.is_empty() { None } else { Some((w, n)) }
@@ -538,6 +538,17 @@ mod auto_enter_tests {
         let short = vec![w("конец", 1000, 1300), w("промпта", 1350, 1700)];
         let hit_short = m.detect(PhraseKind::Stop, &short, true).unwrap();
         assert!(!hit_short.auto_enter);
+    }
+
+    #[test]
+    fn suffix_detection_accepts_overlapping_word_boundary() {
+        let dc = crate::config::DictationConfig::default();
+        let suffixes = auto_enter_suffixes(&dc.stop_commands, &dc.auto_enter_commands);
+        // ASR timestamps may overlap: suffix starts slightly before the stop phrase end
+        // but finishes after it, so filtering must use end_sample > after_sample.
+        let words = vec![w("и", 1590, 1650), w("ввод", 1660, 1900)];
+        let hit = detect_auto_enter_suffix(&words, 1600 * 16, &suffixes, 1);
+        assert!(hit.is_some());
     }
 
     #[test]

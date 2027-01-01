@@ -29,6 +29,7 @@ pub struct MockStreamEvent {
     pub at_sample: u64,
     #[serde(default = "default_event_kind")]
     pub event: String,
+    pub preview_only: bool,
     #[serde(default)]
     pub words: Vec<MockWord>,
     #[serde(default)]
@@ -140,7 +141,7 @@ fn event_from_mock(ev: &MockStreamEvent) -> AsrEvent {
         "partial" => AsrEvent::Partial {
             open: ev.open.iter().cloned().map(Word::from).collect(),
             tail: ev.tail.iter().cloned().map(Word::from).collect(),
-            preview_only: false,
+            preview_only: ev.preview_only,
         },
         "replace" => AsrEvent::Replace {
             words: ev.words.iter().cloned().map(Word::from).collect(),

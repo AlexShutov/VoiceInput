@@ -842,6 +842,37 @@ async fn commands_auto_enter_suffix_within_grace_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_auto_enter_detected_from_preview_only_delta() {
+    let server = spawn_mock(|_cfg| {}, commands_auto_enter_preview_only_script()).await;
+    let mut ws = WsClient::connect_client(&server).await;
+    let client_id = valid_uuid();
+    ws.send_env("hello", None, &client_hello(&client_id, "Mac", "mac", true))
+        .await;
+    let _ = ws.wait_type("hello_ok", 1000).await.expect("hello_ok");
+    let stream_id = extract_stream_id(&mut ws).await;
+    ws.send_env(
+        "audio.begin",
+        None,
+        &audio_begin_commands_client(&stream_id),
+    )
+    .await;
+    let mut frames = FrameGenerator::new(1);
+    frames.send_frames(&mut ws, 400).await;
+    let events = ws.collect_until(4000, |e| e.typ == "text").await;
+    let text = events
+        .iter()
+        .find(|e| e.typ == "text")
+        .expect("text delivered");
+    assert_eq!(
+        text.payload["auto_enter"],
+        json!(true),
+        "suffix in preview_only delta must set auto_enter"
+    );
+    ws.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repeated_start_phrase_does_not_restart_prompt() {
     use voice_input_server::asr::mock::{MockScript, MockStreamEvent, MockWord};
     let mw = |t: &str, s: f32, e: f32| MockWord {
