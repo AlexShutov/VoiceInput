@@ -4,7 +4,7 @@
 
 - **BLE — только управление/пробуждение, не аудио.** ESP32-S3 поддерживает BLE 5.0 (extended advertising), но не LE Audio (изохронные каналы); сырой PCM16 stereo 16 кГц = 64 КБ/с — на пределе пропускной способности BLE GATT, потребовал бы сжатия (Opus/ADPCM), что противоречит «без lossy» и грузит S3. Аудио остаётся по Wi-Fi PCM.
 - Полезные функции BLE (фаза 2):
-  - быстрый канал событий/команд с хабом (MacBook или Windows-клиент с BLE): выбор зоны `mac`/`win`, язык `ru`/`en`, mute, кнопка (дублирует Wi-Fi события), батарея/статус, пробуждение/пробуждение экрана;
+  - быстрый канал событий/команд с хабом (MacBook или Windows-клиент с BLE): выбор зоны `mac`/`win`, язык `en`, mute, кнопка (дублирует Wi-Fi события), батарея/статус, пробуждение/пробуждение экрана;
   - возможность управлять шайбой, когда Wi-Fi выключен/спит (в пределах радиуса BLE);
   - быстрый «wake»: если шайба в light sleep с сохранённой BLE-связью/рекламой, хаб может разбудить её по BLE (команда/событие) быстрее, чем Wi-Fi reconnect; в deep sleep BLE-радио выключено (см. §4), там пробуждение по WoM/кнопке.
 - В MVP BLE можно не включать вовсе: Wi-Fi + кнопка/тач/WoM полностью закрывают сценарий. План фазы 2 — чтобы не ломать архитектуру и при желании добавить.
@@ -23,7 +23,7 @@ Service UUID (пример, зафиксировать при реализаци
 |---|---|---|---|
 | Device Status | `…0002` | Read, Notify | JSON/компактный: `{device_id, fw, zone, language, muted, state, battery, charging, screen, wifi}` ≤ 128 байт (или поля в отдельных char) |
 | Events | `…0003` | Notify | JSON `{type:"button|motion_wake|touch_wake|zone_selected|mute_toggled|battery_low", press_id?, zone?, ts?}`; уведомление при событиях (button, wake, zone) |
-| Commands | `…0004` | Write (with/without response) | JSON `{cmd:"set_zone", zone:"mac|win"}` / `{cmd:"set_language", language:"ru|en"}` / `{cmd:"set_mute", muted:true}` / `{cmd:"wake_screen"}` / `{cmd:"sleep"}` / `{cmd:"ping"}` / `{cmd:"identify"}` (мигнуть экраном) |
+| Commands | `…0004` | Write (with/without response) | JSON `{cmd:"set_zone", zone:"mac|win"}` / `{cmd:"set_language", language:"en"}` / `{cmd:"set_mute", muted:true}` / `{cmd:"wake_screen"}` / `{cmd:"sleep"}` / `{cmd:"ping"}` / `{cmd:"identify"}` (мигнуть экраном) |
 | Audio Control | `…0005` | Write | Резерв (не аудио в MVP): `{cmd:"start|stop", activation:"commands|button"}` — команда шайбе начать/остановить Wi-Fi поток без серверного `capture.start` (например, если мост BLE хочет инициировать запись без WS; сервер всё равно должен получить audio.begin по Wi-Fi) |
 | Token/Pairing | `…0006` | Write (auth) | Опционально: запись `puck_token`/pairing-кода при сопряжении (защита от чужих команд; в MVP — статический токен в прошивке/при записи, проверять в командах поле token или сопряжение с bonding) |
 
@@ -65,7 +65,7 @@ enum class BleCmdKind { SetZone, SetLanguage, SetMute, WakeScreen, Sleep, Ping, 
 struct BleCommand {                  // Command: результат разбора; поля типизированы
     BleCmdKind kind = BleCmdKind::Unknown;
     std::string zone;                // mac|win
-    std::string language;            // ru|en
+    std::string language;            // en
     bool muted = false;
     bool audio_activation_commands = false;
     std::string token;               // не логировать

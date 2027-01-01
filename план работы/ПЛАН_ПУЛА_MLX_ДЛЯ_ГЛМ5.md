@@ -11,8 +11,8 @@
 ## 1. Краткое резюме текущего состояния
 
 - MVP реализован полностью для протокола, сервера и macOS-клиента; шайба `device_s3` и Windows-клиент — следующие этапы.
-- Сервер работает на MacBook Pro 14″ M1 Pro (16 ГБ RAM) под LaunchAgent `com.alex.voiceinput.server`; порт протокола 8720; ASR — локальный `mlx_audio.server` на `127.0.0.1:8731` под супервизором сервера, модель TinyASR (`TelegramMessenger/TinyASR`, пак `en-ru-uk`), язык голоса `ru`.
-- Live-текст переведён на постоянную `StreamingSession` TinyASR через `/v1/realtime` с языком `ru` и дельты по мере речи; старые периодические partial-передекодирования больше не используются live.
+- Сервер работает на MacBook Pro 14″ M1 Pro (16 ГБ RAM) под LaunchAgent `com.alex.voiceinput.server`; порт протокола 8720; ASR — локальный `mlx_audio.server` на `127.0.0.1:8731` под супервизором сервера, модель TinyASR (`TelegramMessenger/TinyASR`, пак `en-ru-uk`), язык голоса `en`.
+- Live-текст переведён на постоянную `StreamingSession` TinyASR через `/v1/realtime` с языком `en` и дельты по мере речи; старые периодические partial-передекодирования больше не используются live.
 - Пользовательский архив — `~/Documents/voice/input/<YYYY-MM-DD>/` (аудио + дневной `transcriptions.txt`), служебная БД/логи — в `~/Library/Application Support/VoiceInputServer/`.
 - Тесты (на 2027-01-01 после правок ГЛМ5): protocol 26 passed (17 unit + 6 proptest + 3 golden-фикстуры), server 93 passed (70 unit + 2 http_limits + 17 mock_flows + 3 real_mlx + 1 supervisor, 1 ignored bench), mac-client 101 passed; `cargo fmt --check` и `cargo clippy --all-targets -- -D warnings` зелёные во всех Rust-компонентах.
 - Главная оставшаяся техническая идея — **пул из N процессов `mlx-audio.server`**: один процесс MLX сериализует инференс, и при одновременном непрерывном commands-потоке шайбы, финальном проходе и втором источнике возможны очереди. План пула — раздел 5+.
@@ -41,7 +41,7 @@
 **WS и движок**
 - `/ws/client` и `/ws/puck`: Bearer/query-токены по ролям, `hello_ok` строго первым сообщением, реестр клиентов/шайб, дубликат соединения закрывает старое (4403), таймауты/закрытия, ping, валидация кадров (3 плохих кадра → error `bad_frame` без закрытия соединения). Есть отдельный типизированный `client_error` на сервере.
 - Аудио-таймлайн: `shift += g − min(g, 2000 мс)`, позиция = `first_sample − base − shift`; перекрытия/DISCONTINUITY/`gaps[]`; кольца pre-roll/буфера, `RecordingBuffer.max_samples=(max_prompt_ms+2000)*16000`; BF stereo→mono (`select_mic1` по умолчанию, также delay_and_sum/select_best).
-- Команды «начало промпта…» / «конец промпта…» на русском: нормализация, Левенштейн ≤1 для токенов ≥4 и fuzzy для первого слова («Кондец промпта»), склеенные слова на границе (`промптатест`), подтверждение двумя partial или Commit; обрезка по span/таймстемпам.
+- Команды «start prompt…» / «end prompt…» на английском: нормализация, Левенштейн ≤1 для токенов ≥4 и fuzzy для первого слова («Кондец промпта»), склеенные слова на границе (`промптатест`), подтверждение двумя partial или Commit; обрезка по span/таймстемпам.
 - Запись: старт по фразе (capture-поток шайбы), автостоп по тишине 30 с, лимит 5 мин, кнопка/хоткей toggle, свежий старт с pre-roll; USB-шайба кнопкой запись не начинает, долгое нажатие запись не отменяет; один активный промпт + ≤2 фоновых финализаций; cancel; `source_lost` grace (puck 90 с / client 10 с) и resume с продолжением таймлайна.
 - Роутинг целей ввода: auto по `idle_ms` с гистерезисом, pinned self/explicit/zone, автосброс закреплённого таргета при офлайне клиента, one-shot триггеры без смены режима, приоритет шайбы в совпадающей зоне, выбор источника puck → локальный микрофон.
 - Доставка `text → text.ack`: статусы delivered/failed/unknown, таймаут 5 с → unknown, идемпотентные повторные ack, дедуп в памяти, **повторной доставки после реконнекта нет (D20)**.
@@ -60,9 +60,9 @@
 **ASR и супервизор**
 - Трейты `AsrEngine`/`AsrStream`/`AsrService`; реализации `MockAsrEngine` и `MlxAsrEngine`.
 - `MlxAsrEngine`:
-  - final: `POST /v1/audio/transcriptions` (language=ru, verbose_json, word_timestamps; TinyASR default beam=4 — параметр beam эндпоинт не принимает).
-  - live: постоянная `StreamingSession` TinyASR через WS `/v1/realtime?model=...&language=ru`; аудио шлётся PCM16 чанками (60 мс под WebRTC VAD 30 мс); token-дельты → `Partial{preview_only:true}`, авторитетные снимки каждые ~260 мс → `Partial{preview_only:false}` (детекция команд/preview), `finish()` шлёт commit → `Commit`; таймстемпы слов компенсируют ~0.6 с streaming-задержки.
-  - Для языка `ru` в venv применён воспроизводимый патч `server/scripts/patch_mlx_realtime_language.py` (без него TinyASR открывает сессию с языком по умолчанию `en`). Старый `patch_mlx_partials.py` для live больше не используется.
+  - final: `POST /v1/audio/transcriptions` (language=en, verbose_json, word_timestamps; TinyASR default beam=4 — параметр beam эндпоинт не принимает).
+  - live: постоянная `StreamingSession` TinyASR через WS `/v1/realtime?model=...&language=en`; аудио шлётся PCM16 чанками (60 мс под WebRTC VAD 30 мс); token-дельты → `Partial{preview_only:true}`, авторитетные снимки каждые ~260 мс → `Partial{preview_only:false}` (детекция команд/preview), `finish()` шлёт commit → `Commit`; таймстемпы слов компенсируют ~0.6 с streaming-задержки.
+  - Для языка `en` в venv применён воспроизводимый патч `server/scripts/patch_mlx_realtime_language.py` (без него TinyASR открывает сессию с языком по умолчанию `en`). Старый `patch_mlx_partials.py` для live больше не используется.
 - `MlxSupervisor`: один процесс на `mlx_base_url` (по умолчанию `127.0.0.1:8731`); adopt уже запущенного внешнего сервера по `lsof` PID или spawn `python -m mlx_audio.server` из `$DATA/mlx-venv`; лог `$DATA/logs/mlx-audio.log`, pid `$DATA/run/mlx-audio.pid`; прогрев через `POST /v1/models?model_name=...`; health-check `/v1/models`; экспоненциальный backoff 1→30 с; защита от циклов (10 рестартов/10 мин); статус в `/api/v1/status`; корректная остановка по SIGTERM.
 
 **Асинхронный ASR-feed**
@@ -86,7 +86,7 @@
 
 - TinyASR `TelegramMessenger/TinyASR`, HF revision `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`, пак `en-ru-uk.tzf.gz` size 33 400 935 Б, SHA-256 `5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53`, checkpoint SHA `e5c47d158af0c31fe0dde7471876b967f6b0cadb99964caa9e2e3108dc72f461`; манифест `$DATA/models/manifest.json`.
 - `mlx-audio 0.6.13`, upstream git commit `264110a753ae37f31c6813e23ee1ed5ea90e5326` (PyPI 0.6.13 без TinyASR — venv из upstream main).
-- M1 Pro замеры: final `ru_short` (834 мс) 64 мс / RTFx 12.99×; final `ru_prompt` (2413 мс) 121 мс / RTFx 19.88×; streaming `ru_prompt` 297 мс / RTFx 8.12×; RSS MLX после прогрева ~200–225 МБ, Rust-сервер в простое ~15 МБ.
+- M1 Pro замеры: final `en_short` (834 мс) 64 мс / RTFx 12.99×; final `en_prompt` (2413 мс) 121 мс / RTFx 19.88×; streaming `en_prompt` 297 мс / RTFx 8.12×; RSS MLX после прогрева ~200–225 МБ, Rust-сервер в простое ~15 МБ.
 - Живой e2e (MLX + сервер + mac-клиент + эмулятор шайбы) прошёл: текст «Открой файл настроек.», FLAC-архив stereo + `asr_mono.wav`, HTTP API/search/Range/export проверены, клиент получил text и отправил text.ack.
 - Replay реального длинного промпта после persistent streaming: PASS, 170 обновлений preview мелкими порциями (~0.25 с), стоп-фраза ~1.56 с, финал совпал с историей, обрывов нет.
 - Инструменты тестирования: `server/scripts/replay_history.py` (изолированный сервер :8721 на каждый промпт, реальные `_asr.wav` из `~/Documents/voice/input` + тексты БД, проверки команд/preview/stop latency), навык `voiceinput-testing`; правило — прогонять историю до/после правок голосовой логики.
@@ -104,7 +104,7 @@
 Первоначальный план (`план работы/PLAN.md` и планы компонентов) писался до практических замеров; по результатам реализации/эксплуатации он редактировался:
 
 1. **MLX-пакет**: PyPI `mlx-audio 0.6.13` не содержал TinyASR → venv обновлён на upstream commit `264110a`. Это зафиксировано в манифесте и BENCH/RUNBOOK.
-2. **Live-эндпоинт**: план предполагал `/v1/audio/transcriptions/realtime` (или `/v1/realtime`), фактически сначала использовался первый с периодическим передекодированием и патчем `patch_mlx_partials.py`, затем после замера блокировки переведён на постоянную `StreamingSession` `/v1/realtime?language=ru`; язык патчится скриптом `patch_mlx_realtime_language.py`. Старый partial-патч для live больше не нужен.
+2. **Live-эндпоинт**: план предполагал `/v1/audio/transcriptions/realtime` (или `/v1/realtime`), фактически сначала использовался первый с периодическим передекодированием и патчем `patch_mlx_partials.py`, затем после замера блокировки переведён на постоянную `StreamingSession` `/v1/realtime?language=en`; язык патчится скриптом `patch_mlx_realtime_language.py`. Старый partial-патч для live больше не нужен.
 3. **Final beam**: эндпоинт `/v1/audio/transcriptions` не принимает `beam_size`; используется дефолт TinyASR beam=4.
 4. **Архив WAV-upload**: сохраняется как `archive.wav` без перекодирования (lossless исходного качества, streaming-RSS), FLAC — как `archive.flac`; серверный архив потока всегда FLAC stereo/mono по правилам.
 5. **Схема БД**: отдельной таблицы `assets` нет — метаданные ассетов в колонках `prompts`; API detail собирает assets из них.
@@ -135,7 +135,7 @@ Persistent `StreamingSession` устранила повторное декоди
 
 С шайбой это проявляется так:
 - USB-шайба держит непрерывный commands-поток 24/7 — одна постоянная realtime-сессия занимает единственный процесс;
-- финальный проход после «конец промпта» идёт через тот же процесс и может встать за live-декодированием;
+- финальный проход после "end prompt" идёт через тот же процесс и может встать за live-декодированием;
 - при втором источнике (mac-микрофон) появляется ещё одна live-сессия; фактически `max_live_sessions=2` не применяется, а до 2 фоновых финализаций могут дать очередь и просадку задержки/таймстемпов команд;
 - сервер уже имеет механизм переоткрытия live-сессии при ошибке (`feed.rs:130–152, 165–203`) и retry финала (3 попытки в `finalize.rs:134–163`), что упрощает интеграцию пула.
 - Ответ по sticky/рестарту: таймстемпы не ломаются — `feed.rs:133–134` ставит `session_base` = позиция кадра, слова маппятся через `map_word(session_base)` (`engine/mod.rs:3660–3665`); committed-слова живут в `LiveState.live_words`, теряется только незакоммиченный partial. Реальный риск — команда в окне переоткрытия (~0.5–2 с) и `finish()` старого стрима до 6 с (`mlx.rs:728`) на зависшем слоте.
@@ -194,7 +194,7 @@ Persistent `StreamingSession` устранила повторное декоди
 2. Live-сессия: **pack-first** — выбрать healthy-слот с наименьшим индексом, где `live < mlx_slot_max_live_sessions`; иначе перелив на следующий. Sticky на всё время жизни; при падении слота сессия переоткрывается в `feed.rs` и получает новый слот.
 3. Финал: первый healthy-слот с `live == 0`, иначе минимальный вес `live*1.0 + finals`. Одна повторная попытка на следующем слоте при transport-ошибке.
 4. Почему так: при двух непрерывных источниках (USB-шайба commands + mac-микрофон commands, он уже включён) least-loaded дал бы обоим слотам по одному live — ветка «слоты с `live==0`» не сработала бы никогда, финал не изолирован. Pack-first держит обе непрерывные live-сессии на слоте 0 (взаимное ожидание ≤ одного шага), а финал всегда уходит на свободный слот 1; при падении слота 1 финалы идут на слот 0 (как сегодня), при падении слота 0 live уходят на слот 1.
-5. Пригодность для шайбы: USB continuous commands — sticky live на слоте 0, финал на слоте 1, после «конец промпта» commands-поток продолжается без миграции; батарея/button toggle — короткий live + финал, конфликтов нет; mac-микрофон — вторая live на слоте 0, влияние только на латентность стоп-фразы (замерять, цель — не хуже +100 мс к текущим ~1.56 с).
+5. Пригодность для шайбы: USB continuous commands — sticky live на слоте 0, финал на слоте 1, после "end prompt" commands-поток продолжается без миграции; батарея/button toggle — короткий live + финал, конфликтов нет; mac-микрофон — вторая live на слоте 0, влияние только на латентность стоп-фразы (замерять, цель — не хуже +100 мс к текущим ~1.56 с).
 6. N=3 только если замер покажет, что две live на одном слоте заметно мешают друг другу. GPU у процессов общий: пул снимает только CPU-side head-of-line blocking, не GPU-конкуренцию.
 
 ### 5.6. Наблюдаемость и эксплуатация
@@ -225,7 +225,7 @@ Persistent `StreamingSession` устранила повторное декоди
 Реальные MLX/M1 Pro:
 - запуск 2 процессов из одного venv на 8731/8732 (патч языка действует на оба), прогрев обоих, RSS/память, своп 0;
 - замер: baseline single (streaming 297 мс/RTFx 8.12×, final 121 мс/RTFx 19.88×) vs 2 параллельных финала/стрима и A/B латентности финала;
-- сценарий шайбы: непрерывный поток команд + финал после «конец промпта» — стоп-латентность и качество финала не хуже single-slot; длинный промпт ≥60 с при непрерывном потоке;
+- сценарий шайбы: непрерывный поток команд + финал после "end prompt" — стоп-латентность и качество финала не хуже single-slot; длинный промпт ≥60 с при непрерывном потоке;
 - `replay_history.py --limit 5 --verbose` (и `--all-mic` по возможности): без регрессий, команды не протекают, preview растёт;
 - e2e через сервер/клиент/эмулятор шайбы; проверка `text.ack`, архива, статуса.
 
