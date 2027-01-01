@@ -7,13 +7,14 @@ Role: you are the lead architect and reviewer for VoiceInput (local voice dictat
 
 STEP 0 — MANDATORY REAL CODE FROM GITHUB (do not invent the Mac app):
 1. Read `claude_plan/CLAUDE.md` and `claude_plan/README.md` (mandatory package rules).
-2. Obtain actual repository source: clone/update `https://github.com/AlexShutov/VoiceInput.git`, branch `main`:
-   git clone https://github.com/AlexShutov/VoiceInput.git ./voiceinput-repo
-   # if already cloned: git -C ./voiceinput-repo fetch origin main && git -C ./voiceinput-repo checkout main && git -C ./voiceinput-repo pull --ff-only origin main
+2. Obtain the current HEAD snapshot: shallow-clone `https://github.com/AlexShutov/VoiceInput.git`, branch `main`:
+   git clone --depth 1 --branch main --single-branch https://github.com/AlexShutov/VoiceInput.git ./voiceinput-repo
+   # if a snapshot already exists: git -C ./voiceinput-repo fetch --depth 1 origin main && git -C ./voiceinput-repo reset --hard FETCH_HEAD
    Pin and record the commit SHA in the report (`git -C ./voiceinput-repo rev-parse HEAD`).
+   Analyze the current HEAD snapshot only. Do NOT inspect commit history, commit messages, diffs, blame, reflog, remote branches or GitHub commit/history pages (no `git log`, `git show`, `git diff <old_sha>`, `git blame`); history is out of scope and must not be discussed.
 3. Analyze the **macOS application** ONLY from real sources in the clone at that SHA: `mac-client/src-tauri/src/*.rs`, `mac-client/src/main.ts`, `mac-client/index.html`, `mac-client/src-tauri/tauri.conf.json`, `package.json`, tests; cross-check with real `server/src/*.rs` and `protocol/rust/voiceinput-protocol/src/*.rs` where relevant. Do not rely on memory; do not invent files/functions/behavior. If GitHub is unreachable or access is denied, record this limitation and mark conclusions "not confirmed by code"; never present guesses as facts. Back every bug/code claim with `file:line` or an exact quote; distinguish "confirmed by code" / "confirmed by plan" / "assumption".
 4. Read the plan in this order: `claude_plan/FULL_PLAN.md` (English consolidated snapshot: general plan, Voice Lock, three-screen puck UI, protocol, hub, Windows summary); `claude_plan/PUCK_UI_SPEC_EN.md` (authoritative English puck UI spec); full canonical plan copies in `claude_plan/full_plan/` (`biometric/`, `protocol/`, `server/`, `device_s3/`, `mac-client/`, `windows-client/`, `PLAN.md`); current versions of the same plans in the repository clone may be newer than the snapshot.
-   Target product language is English everywhere: UI labels, voice prompts, enrollment sentences, confirmation phrases, default ASR language `en`, allowed languages `["en"]` in MVP. Existing code may contain legacy localization strings pending migration; report any plan/code mismatch as a finding.
+   Target product language is English everywhere: UI labels, voice prompts, enrollment sentences, confirmation phrases, default ASR language `en`, allowed languages `["en"]` in MVP. Some existing code strings may not yet match the English target; report any plan/code mismatch as a finding.
 
 PART A — FULL ARCHITECTURE REVIEW AND MAC CODE BUG AUDIT (main task):
 Review the whole plan without skipping sections and, most importantly, find real bugs/mismatches in the existing macOS app code (and related server/protocol contracts when code is available). Focus:
