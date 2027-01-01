@@ -4,7 +4,11 @@ pub mod finalize;
 use crate::archive::ArchiveManager;
 use crate::asr::{AsrEvent, AsrService, BiasContext, StreamOptions};
 use crate::audio::beamform::Beamformer;
-use crate::audio::commands::{CommandsMatcher, PhraseKind, PhraseMatch, TimedWord};
+use crate::audio::command_fsm::{CommandEffect, CommandEvent, CommandFsm};
+use crate::audio::commands::{
+    CommandsMatcher, PhraseKind, PhraseMatch, TimedWord, auto_enter_suffixes,
+    detect_auto_enter_suffix,
+};
 use crate::audio::recording::{BufferSlice, RecordingBuffer};
 use crate::audio::ring::PcmRing;
 use crate::audio::timeline::Timeline;
@@ -184,6 +188,7 @@ pub struct FinalizingMeta {
     pub started_by_name: String,
     pub start_phrase_span: Option<(u64, u64)>,
     pub stop_phrase_span: Option<(u64, u64)>,
+    pub auto_enter: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -623,6 +628,7 @@ struct ActiveRecording {
     press_id: Option<u32>,
     start_phrase_span: Option<(u64, u64)>,
     stop_phrase_span: Option<(u64, u64)>,
+    auto_enter: bool,
     stop_search_from_idx: usize,
     source_lost: bool,
     source_lost_deadline_clock: Option<u64>,
@@ -660,6 +666,9 @@ struct Engine {
     live_generation: u64,
     pending_deliveries: HashMap<String, PendingDelivery>,
     last_retention_clock: u64,
+    command_fsm: CommandFsm,
+    command_stop_deadline_clock: Option<u64>,
+    auto_enter_suffixes: Vec<Vec<String>>,
 }
 
 fn env<T: Serialize>(typ: &str, payload: &T) -> voiceinput_protocol::msg::WsEnvelope {
@@ -775,6 +784,10 @@ impl Engine {
         }
         let routing = RoutingManager::new(&cfg.routing);
         let language = cfg.asr.default_language.clone();
+        let auto_enter_suffixes = auto_enter_suffixes(
+            &cfg.dictation.stop_commands,
+            &cfg.dictation.auto_enter_commands,
+        );
         let mut engine = Self {
             cfg,
             paths,
@@ -802,6 +815,9 @@ impl Engine {
             live_generation: 0,
             pending_deliveries: HashMap::new(),
             last_retention_clock: 0,
+            command_fsm: CommandFsm::new(),
+            command_stop_deadline_clock: None,
+            auto_enter_suffixes,
         };
         engine.last_retention_clock = engine.clock_ms();
         let now_c = engine.clock_ms();
@@ -2288,6 +2304,7 @@ impl Engine {
             press_id: None,
             start_phrase_span: None,
             stop_phrase_span: None,
+            auto_enter: false,
             stop_search_from_idx: 0,
             source_lost: false,
             source_lost_deadline_clock: None,
@@ -2418,6 +2435,7 @@ impl Engine {
             press_id: None,
             start_phrase_span: Some((phrase.start_sample, phrase.end_sample)),
             stop_phrase_span: None,
+            auto_enter: false,
             stop_search_from_idx: stop_from,
             source_lost: false,
             source_lost_deadline_clock: None,
@@ -2543,6 +2561,7 @@ impl Engine {
             press_id,
             start_phrase_span: None,
             stop_phrase_span: None,
+            auto_enter: false,
             stop_search_from_idx: 0,
             source_lost: false,
             source_lost_deadline_clock: None,
@@ -2657,6 +2676,7 @@ impl Engine {
             started_by_name: rec.started_by.name().to_string(),
             start_phrase_span: rec.start_phrase_span,
             stop_phrase_span: rec.stop_phrase_span,
+            auto_enter: rec.auto_enter,
         };
         Some((meta, slice, pre_error, warnings))
     }
@@ -2675,6 +2695,8 @@ impl Engine {
         else {
             return;
         };
+        self.command_stop_deadline_clock = None;
+        let _ = self.command_fsm.handle(&CommandEvent::FinalizeStarted);
         let stream_canonical = meta.stream_canonical.clone();
         self.finalizing.insert(meta.prompt_id.clone(), meta.clone());
         let cfg = self.cfg.clone();
@@ -2724,6 +2746,8 @@ impl Engine {
     }
 
     async fn cancel_active(&mut self, error_code: &str, now_w: u64) {
+        self.command_stop_deadline_clock = None;
+        let _ = self.command_fsm.handle(&CommandEvent::Cancel);
         let Some(rec) = self.active_recording.take() else {
             return;
         };
@@ -3388,6 +3412,8 @@ impl Engine {
     }
 
     async fn handle_finalize_done(&mut self, done: FinalizeDone) {
+        let _ = self.command_fsm.handle(&CommandEvent::FinalizeDone);
+        self.command_stop_deadline_clock = None;
         let FinalizeDone { meta, outcome } = done;
         let now_w = now_ms();
         let now_c = self.clock_ms();
@@ -3456,6 +3482,7 @@ impl Engine {
                 inject: true,
                 mode: "paste".into(),
                 created_at_ms: outcome.ended_at_ms,
+                auto_enter: meta.auto_enter,
             };
             let sent = self.send_env_to_client(tid, &env("text", &text_payload));
             if sent {
@@ -3529,6 +3556,19 @@ impl Engine {
     }
 
     fn handle_tick_sync(&mut self, now_c: u64, now_w: u64) {
+        // auto-enter suffix grace window for "конец промпта (и ввод)"
+        if self.command_fsm.in_stopping()
+            && self
+                .command_stop_deadline_clock
+                .map(|d| now_c >= d)
+                .unwrap_or(false)
+        {
+            self.command_stop_deadline_clock = None;
+            let effect = self.command_fsm.handle(&CommandEvent::StopGraceElapsed);
+            if let Some(CommandEffect::Finalize { phrase, auto_enter }) = effect {
+                self.finalize_commands_stop(&phrase, auto_enter, now_c, now_w);
+            }
+        }
         // pending capture request timeout (800 ms)
         let expired: Vec<SourceKey> = self
             .capture_requests
@@ -3751,9 +3791,14 @@ impl Engine {
             })
             .unwrap_or(false);
 
+        let detect_stop = self.command_fsm.in_recording();
+        let detect_start = self.command_fsm.in_idle();
+        let in_stopping = self.command_fsm.in_stopping();
+        let pending_stop = self.command_fsm.pending_stop();
         let mut preview_text: Option<String> = None;
         let mut start_match: Option<PhraseMatch> = None;
         let mut stop_match: Option<PhraseMatch> = None;
+        let mut auto_match: Option<PhraseMatch> = None;
         let mut last_word_end: Option<u64> = None;
 
         {
@@ -3784,33 +3829,30 @@ impl Engine {
                         stream.last_speech_clock_ms = now_c;
                     }
                     if is_commands && !puck_muted && nonempty && !preview_only {
-                        if let Some((
-                            act_canon,
-                            started_by,
-                            _stop_from,
-                            rec_start,
-                            pid,
-                            target,
-                            lang,
-                        )) = &active_info
+                        // Detection uses the command FSM state and a sample cursor.
+                        let slice = Self::live_command_slice(live);
+                        if detect_stop {
+                            if let Some(m) = live.matcher.detect(PhraseKind::Stop, &slice, false) {
+                                stop_match = Some(m);
+                            }
+                        } else if detect_start
+                            && let Some(m) = live.matcher.detect(PhraseKind::Start, &slice, false)
                         {
-                            if act_canon == canonical && *started_by == StartedBy::Commands {
-                                // Detection uses a sample cursor, not indices: persistent live
-                                // partial snapshots are cumulative and keep old command words.
-                                let slice = Self::live_command_slice(live);
-                                if let Some(m) =
-                                    live.matcher.detect(PhraseKind::Stop, &slice, false)
-                                {
-                                    stop_match = Some(m);
-                                }
-                            }
-                            let _ = (rec_start, pid, target, lang);
-                        } else {
-                            // start detection partial (cursor skips already consumed commands)
-                            let slice = Self::live_command_slice(live);
-                            if let Some(m) = live.matcher.detect(PhraseKind::Start, &slice, false) {
-                                start_match = Some(m);
-                            }
+                            start_match = Some(m);
+                        }
+                        if in_stopping
+                            && let Some(pending) = &pending_stop
+                            && let Some((_, end)) = detect_auto_enter_suffix(
+                                &slice,
+                                pending.end_sample,
+                                &self.auto_enter_suffixes,
+                                self.cfg.dictation.command_fuzzy_max_distance,
+                            )
+                        {
+                            let mut phrase = pending.clone();
+                            phrase.auto_enter = true;
+                            phrase.end_sample = end;
+                            auto_match = Some(phrase);
                         }
                     }
                     if self.cfg.dictation.preview_enabled
@@ -3863,7 +3905,7 @@ impl Engine {
                                 &span,
                                 &span,
                                 &self.cfg.dictation.commands,
-                                &self.cfg.dictation.stop_commands,
+                                &self.cfg.dictation.all_stop_phrases(),
                                 self.cfg.dictation.command_fuzzy_max_distance,
                             );
                             if !clean.trim().is_empty() {
@@ -3895,28 +3937,29 @@ impl Engine {
                         }
                     }
                     if is_commands && !puck_muted && nonempty {
-                        if let Some((
-                            act_canon,
-                            started_by,
-                            _stop_from,
-                            _rec_start,
-                            _pid,
-                            _target,
-                            _lang,
-                        )) = &active_info
+                        let slice = Self::live_command_slice(live);
+                        if detect_stop {
+                            if let Some(m) = live.matcher.detect(PhraseKind::Stop, &slice, true) {
+                                stop_match = Some(m);
+                            }
+                        } else if detect_start
+                            && let Some(m) = live.matcher.detect(PhraseKind::Start, &slice, true)
                         {
-                            if act_canon == canonical && *started_by == StartedBy::Commands {
-                                let slice = Self::live_command_slice(live);
-                                if let Some(m) = live.matcher.detect(PhraseKind::Stop, &slice, true)
-                                {
-                                    stop_match = Some(m);
-                                }
-                            }
-                        } else {
-                            let slice = Self::live_command_slice(live);
-                            if let Some(m) = live.matcher.detect(PhraseKind::Start, &slice, true) {
-                                start_match = Some(m);
-                            }
+                            start_match = Some(m);
+                        }
+                        if in_stopping
+                            && let Some(pending) = &pending_stop
+                            && let Some((_, end)) = detect_auto_enter_suffix(
+                                &slice,
+                                pending.end_sample,
+                                &self.auto_enter_suffixes,
+                                self.cfg.dictation.command_fuzzy_max_distance,
+                            )
+                        {
+                            let mut phrase = pending.clone();
+                            phrase.auto_enter = true;
+                            phrase.end_sample = end;
+                            auto_match = Some(phrase);
                         }
                     }
                 }
@@ -3964,7 +4007,37 @@ impl Engine {
                 phrase: m,
             });
         }
+        if let Some(m) = auto_match {
+            actions.push(AsrAction::AutoEnterConfirmed {
+                canonical: canonical.to_string(),
+                phrase: m,
+            });
+        }
         actions
+    }
+
+    fn finalize_commands_stop(
+        &mut self,
+        phrase: &PhraseMatch,
+        auto_enter: bool,
+        now_c: u64,
+        now_w: u64,
+    ) {
+        self.command_stop_deadline_clock = None;
+        let end_guard = self.cfg.dictation.end_guard_ms as u64 * 16;
+        let raw_end = phrase.start_sample.saturating_sub(end_guard);
+        let mut end_opt = None;
+        if let Some(rec) = self.active_recording.as_mut() {
+            rec.stop_phrase_span = Some((phrase.start_sample, phrase.end_sample));
+            rec.auto_enter = auto_enter;
+            let min_end = rec.record_start_sample + 1600;
+            let end = raw_end.max(min_end).min(rec.buffer.end_pos());
+            end_opt = Some(end);
+        }
+        if let Some(end) = end_opt {
+            self.begin_finalize(None, false, end, Vec::new(), now_c, now_w);
+            self.broadcast_state();
+        }
     }
 
     async fn apply_asr_action(&mut self, action: AsrAction, now_c: u64, now_w: u64) {
@@ -3998,9 +4071,13 @@ impl Engine {
                 {
                     live.cmd_cursor_sample = live.cmd_cursor_sample.max(phrase.end_sample);
                 }
-                if self.active_recording.is_none() {
+                let effect = self
+                    .command_fsm
+                    .handle(&CommandEvent::StartDetected(phrase.clone()));
+                if let Some(CommandEffect::Start { phrase }) = effect {
                     let ok = self.start_recording_commands(&canonical, &phrase, now_c, now_w);
                     if !ok {
+                        let _ = self.command_fsm.handle(&CommandEvent::StartRejected);
                         let source = self.streams.get(&canonical).map(|s| s.source.clone());
                         if let Some(src) = source {
                             self.send_error_to_source(
@@ -4029,28 +4106,48 @@ impl Engine {
                     .as_ref()
                     .map(|r| r.stream_canonical == canonical && r.started_by == StartedBy::Commands)
                     .unwrap_or(false);
-                if matches {
-                    let end_guard = self.cfg.dictation.end_guard_ms as u64 * 16;
-                    let raw_end = phrase.start_sample.saturating_sub(end_guard);
-                    let mut end_opt = None;
-                    if let Some(rec) = self.active_recording.as_mut() {
-                        rec.stop_phrase_span = Some((phrase.start_sample, phrase.end_sample));
-                        let min_end = rec.record_start_sample + 1600;
-                        let end = raw_end.max(min_end).min(rec.buffer.end_pos());
-                        end_opt = Some(end);
-                        if let Some(s) = self.streams.get_mut(&canonical)
-                            && let Some(live) = s.live.as_mut()
-                        {
-                            live.cmd_cursor_sample = live.cmd_cursor_sample.max(phrase.end_sample);
-                            live.start_floor_idx = live.live_words.len();
-                            live.matcher.reset();
-                            live.partial_words.clear();
-                        }
+                if !matches {
+                    return;
+                }
+                if let Some(rec) = self.active_recording.as_mut() {
+                    rec.stop_phrase_span = Some((phrase.start_sample, phrase.end_sample));
+                    rec.auto_enter = phrase.auto_enter;
+                }
+                if let Some(s) = self.streams.get_mut(&canonical)
+                    && let Some(live) = s.live.as_mut()
+                {
+                    live.cmd_cursor_sample = live.cmd_cursor_sample.max(phrase.end_sample);
+                    live.start_floor_idx = live.live_words.len();
+                    live.matcher.reset();
+                    live.partial_words.clear();
+                }
+                let effect = self.command_fsm.handle(&CommandEvent::StopDetected(phrase));
+                match effect {
+                    Some(CommandEffect::StartGraceStop { .. }) => {
+                        self.command_stop_deadline_clock =
+                            Some(now_c + self.cfg.dictation.auto_enter_grace_ms.max(50));
                     }
-                    if let Some(end) = end_opt {
-                        self.begin_finalize(None, false, end, Vec::new(), now_c, now_w);
-                        self.broadcast_state();
+                    Some(CommandEffect::Finalize { phrase, auto_enter }) => {
+                        self.finalize_commands_stop(&phrase, auto_enter, now_c, now_w);
                     }
+                    _ => {}
+                }
+            }
+            AsrAction::AutoEnterConfirmed { canonical, phrase } => {
+                let now_c = now_c.max(self.clock_ms());
+                let matches = self
+                    .active_recording
+                    .as_ref()
+                    .map(|r| r.stream_canonical == canonical && r.started_by == StartedBy::Commands)
+                    .unwrap_or(false);
+                if !matches {
+                    return;
+                }
+                let effect = self
+                    .command_fsm
+                    .handle(&CommandEvent::AutoEnterConfirmed(phrase));
+                if let Some(CommandEffect::Finalize { phrase, auto_enter }) = effect {
+                    self.finalize_commands_stop(&phrase, auto_enter, now_c, now_w);
                 }
             }
         }
@@ -4233,6 +4330,10 @@ enum AsrAction {
         phrase: PhraseMatch,
     },
     StopCommands {
+        canonical: String,
+        phrase: PhraseMatch,
+    },
+    AutoEnterConfirmed {
         canonical: String,
         phrase: PhraseMatch,
     },

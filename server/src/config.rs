@@ -71,6 +71,24 @@ fn default_stop_commands() -> Vec<String> {
     .map(|s| s.to_string())
     .collect()
 }
+fn default_auto_enter_commands() -> Vec<String> {
+    [
+        "конец промпта и ввод",
+        "конец промта и ввод",
+        "конец промт и ввод",
+        "конец промпт и ввод",
+        "конец промпта ввод",
+        "конец промта ввод",
+        "конец промт ввод",
+        "конец промпт ввод",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+fn default_auto_enter_grace() -> u64 {
+    450
+}
 fn default_fuzzy() -> usize {
     1
 }
@@ -456,6 +474,10 @@ pub struct DictationConfig {
     pub min_prompt_ms: u64,
     pub commands: Vec<String>,
     pub stop_commands: Vec<String>,
+    #[serde(default = "default_auto_enter_commands")]
+    pub auto_enter_commands: Vec<String>,
+    #[serde(default = "default_auto_enter_grace")]
+    pub auto_enter_grace_ms: u64,
     pub command_fuzzy_max_distance: usize,
     pub command_match_window_tokens: usize,
     pub listen_when_no_puck_commands_enabled: bool,
@@ -481,6 +503,8 @@ impl Default for DictationConfig {
             min_prompt_ms: default_min_prompt(),
             commands: default_start_commands(),
             stop_commands: default_stop_commands(),
+            auto_enter_commands: default_auto_enter_commands(),
+            auto_enter_grace_ms: default_auto_enter_grace(),
             command_fuzzy_max_distance: default_fuzzy(),
             command_match_window_tokens: default_window_tokens(),
             listen_when_no_puck_commands_enabled: false,
@@ -495,6 +519,16 @@ impl Default for DictationConfig {
             silence_peak_dbfs: -55.0,
             tail_grace_ms: 150,
         }
+    }
+}
+
+impl DictationConfig {
+    pub fn all_stop_phrases(&self) -> Vec<String> {
+        self.stop_commands
+            .iter()
+            .chain(self.auto_enter_commands.iter())
+            .cloned()
+            .collect()
     }
 }
 
