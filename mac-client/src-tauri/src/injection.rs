@@ -33,6 +33,8 @@ pub struct InjectOptions {
     pub restore_clipboard: bool,
     pub restore_delay_ms: u32,
     pub unicode_char_delay_ms: u32,
+    /// PID приложения, в котором начиналась диктовка; при смене фокуса вставка не выполняется.
+    pub expected_focus_pid: Option<i32>,
 }
 
 impl Default for InjectOptions {
@@ -42,6 +44,7 @@ impl Default for InjectOptions {
             restore_clipboard: true,
             restore_delay_ms: 300,
             unicode_char_delay_ms: 1,
+            expected_focus_pid: None,
         }
     }
 }
@@ -95,6 +98,7 @@ pub trait ClipboardAccess: Send + Sync {
 pub trait InjectionEnv: Send + Sync {
     fn accessibility_trusted(&self) -> bool;
     fn frontmost_is_self(&self) -> bool;
+    fn frontmost_pid(&self) -> Option<i32>;
     fn secure_input_enabled(&self) -> bool;
     fn post_cmd_v(&self);
     fn post_unicode(&self, text: &str, char_delay_ms: u32);
@@ -106,7 +110,12 @@ pub trait TextInjector: Send + Sync {
     fn inject(&self, text: &str, opts: &InjectOptions) -> InjectReport;
     /// Live preview update: replace `delete_chars` previously typed preview characters
     /// with `insert_text` directly in the focused field (no clipboard changes).
-    fn replace_live(&self, delete_chars: usize, insert_text: &str) -> InjectReport;
+    fn replace_live(
+        &self,
+        delete_chars: usize,
+        insert_text: &str,
+        expected_focus_pid: Option<i32>,
+    ) -> InjectReport;
     fn has_accessibility(&self) -> bool;
 }
 
@@ -140,6 +149,11 @@ impl TextInjector for ClipboardInjector {
         if self.env.frontmost_is_self() {
             return self.leave_in_clipboard(text, "focus_lost");
         }
+        if let Some(expected) = opts.expected_focus_pid {
+            if self.env.frontmost_pid() != Some(expected) {
+                return self.leave_in_clipboard(text, "focus_lost");
+            }
+        }
         if self.env.secure_input_enabled() {
             return self.leave_in_clipboard(text, "secure_input_enabled");
         }
@@ -163,13 +177,27 @@ impl TextInjector for ClipboardInjector {
         }
     }
 
-    fn replace_live(&self, delete_chars: usize, insert_text: &str) -> InjectReport {
+    fn replace_live(
+        &self,
+        delete_chars: usize,
+        insert_text: &str,
+        expected_focus_pid: Option<i32>,
+    ) -> InjectReport {
         if !self.env.accessibility_trusted() {
             return InjectReport {
                 ok: false,
                 method_used: "live_preview".to_string(),
                 error: Some("accessibility_not_trusted".to_string()),
             };
+        }
+        if let Some(expected) = expected_focus_pid {
+            if self.env.frontmost_pid() != Some(expected) {
+                return InjectReport {
+                    ok: false,
+                    method_used: "live_preview".to_string(),
+                    error: Some("focus_lost".to_string()),
+                };
+            }
         }
         if self.env.frontmost_is_self() {
             return InjectReport {
@@ -259,6 +287,10 @@ impl InjectionEnv for MacInjectionEnv {
 
     fn frontmost_is_self(&self) -> bool {
         platform_mac::is_frontmost_self()
+    }
+
+    fn frontmost_pid(&self) -> Option<i32> {
+        platform_mac::frontmost_app().map(|a| a.pid)
     }
 
     fn secure_input_enabled(&self) -> bool {
@@ -387,6 +419,7 @@ mod tests {
     struct FakeEnv {
         trusted: bool,
         self_frontmost: bool,
+        frontmost_pid: Option<i32>,
         secure: bool,
         cmd_v_posts: Mutex<u32>,
         unicode_posts: Mutex<Vec<String>>,
@@ -400,6 +433,10 @@ mod tests {
 
         fn frontmost_is_self(&self) -> bool {
             self.self_frontmost
+        }
+
+        fn frontmost_pid(&self) -> Option<i32> {
+            self.frontmost_pid
         }
 
         fn secure_input_enabled(&self) -> bool {
@@ -543,6 +580,76 @@ mod tests {
         );
         assert_eq!(cb.text().as_deref(), Some("old clipboard"));
         assert_eq!(*env.cmd_v_posts.lock().expect("lock"), 0);
+    }
+
+    #[test]
+    fn inject_skips_when_focus_pid_changed() {
+        let cb = Arc::new(FakeClipboard::new(Some("keep")));
+        let env = Arc::new(FakeEnv {
+            trusted: true,
+            frontmost_pid: Some(222),
+            ..FakeEnv::default()
+        });
+        let injector = ClipboardInjector::new(cb.clone(), env.clone());
+        let opts = InjectOptions {
+            expected_focus_pid: Some(111),
+            ..InjectOptions::default()
+        };
+        let report = injector.inject("текст", &opts);
+        assert_eq!(report.error.as_deref(), Some("focus_lost"));
+        assert_eq!(report.method_used, "clipboard_fallback");
+        assert_eq!(cb.text().as_deref(), Some("текст"));
+        assert_eq!(*env.cmd_v_posts.lock().expect("lock"), 0);
+    }
+
+    #[test]
+    fn inject_allows_same_focus_pid() {
+        let cb = Arc::new(FakeClipboard::new(Some("keep")));
+        let env = Arc::new(FakeEnv {
+            trusted: true,
+            frontmost_pid: Some(111),
+            ..FakeEnv::default()
+        });
+        let injector = ClipboardInjector::new(cb.clone(), env.clone());
+        let opts = InjectOptions {
+            expected_focus_pid: Some(111),
+            ..InjectOptions::default()
+        };
+        let report = injector.inject("текст", &opts);
+        assert_eq!(report, InjectReport::ok("clipboard_paste"));
+        assert_eq!(*env.cmd_v_posts.lock().expect("lock"), 1);
+    }
+
+    #[test]
+    fn live_preview_skips_after_focus_pid_change() {
+        let cb = Arc::new(FakeClipboard::new(Some("keep")));
+        let env = Arc::new(FakeEnv {
+            trusted: true,
+            frontmost_pid: Some(222),
+            ..FakeEnv::default()
+        });
+        let injector = ClipboardInjector::new(cb.clone(), env.clone());
+        let report = injector.replace_live(3, "ново", Some(111));
+        assert!(!report.ok);
+        assert_eq!(report.error.as_deref(), Some("focus_lost"));
+        assert!(env.unicode_posts.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn live_preview_types_into_same_focus_pid() {
+        let cb = Arc::new(FakeClipboard::new(Some("keep")));
+        let env = Arc::new(FakeEnv {
+            trusted: true,
+            frontmost_pid: Some(111),
+            ..FakeEnv::default()
+        });
+        let injector = ClipboardInjector::new(cb.clone(), env.clone());
+        let report = injector.replace_live(0, "текст", Some(111));
+        assert!(report.ok);
+        assert_eq!(
+            env.unicode_posts.lock().expect("lock").as_slice(),
+            ["текст"]
+        );
     }
 
     #[test]

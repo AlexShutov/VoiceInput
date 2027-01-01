@@ -40,6 +40,31 @@ use crate::ws::{
     ws_task, WsClientHandle,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FocusSnapshot {
+    pid: i32,
+    bundle_id: Option<String>,
+}
+
+impl FocusSnapshot {
+    fn capture() -> Option<Self> {
+        platform_mac::frontmost_app().map(|app| Self {
+            pid: app.pid,
+            bundle_id: app.bundle_id,
+        })
+    }
+
+    fn matches(&self, app: &platform_mac::FrontmostApp) -> bool {
+        if self.pid != app.pid {
+            return false;
+        }
+        match (&self.bundle_id, &app.bundle_id) {
+            (Some(expected), Some(actual)) => expected == actual,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PromptMeta {
     prompt_id: String,
@@ -47,6 +72,8 @@ struct PromptMeta {
     source_kind: SourceKind,
     source_id: String,
     archive_requested: bool,
+    targets_self: bool,
+    focus: Option<FocusSnapshot>,
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +99,8 @@ struct CaptureRuntime {
     last_stream_id: Option<String>,
     last_stream_sample: u64,
     recording_started: Option<Instant>,
+    pending_focus: Option<(String, FocusSnapshot)>,
+    focus_cancelled: Option<String>,
 }
 
 impl CaptureRuntime {
@@ -110,6 +139,91 @@ impl CaptureRuntime {
     fn has_active_stream(&self) -> bool {
         self.commands_stream.is_some() || self.hotkey_stream.is_some()
     }
+}
+
+fn focus_matches_current(expected: Option<&FocusSnapshot>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    match platform_mac::frontmost_app() {
+        Some(app) => expected.matches(&app),
+        None => false,
+    }
+}
+
+fn prompt_focus(state: &Arc<AppState>, prompt_id: &str) -> Option<FocusSnapshot> {
+    let runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+    runtime
+        .prompt_meta(prompt_id)
+        .filter(|m| m.targets_self)
+        .and_then(|m| m.focus)
+}
+
+fn clear_live_state_only(state: &Arc<AppState>, prompt_id: &str) {
+    let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+    if g.prompt_id.as_deref() == Some(prompt_id) {
+        g.inserted.clear();
+        g.prompt_id = None;
+    }
+}
+
+async fn cancel_for_focus_loss(state: &Arc<AppState>, prompt_id: &str) {
+    let (stream_id, is_hotkey) = {
+        let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if runtime.focus_cancelled.as_deref() == Some(prompt_id) {
+            return;
+        }
+        runtime.focus_cancelled = Some(prompt_id.to_string());
+        let meta = runtime.prompt_meta(prompt_id);
+        let stream = meta.map(|m| m.stream_id);
+        let hotkey = stream
+            .as_deref()
+            .map(|sid| runtime.hotkey_stream.as_deref() == Some(sid))
+            .unwrap_or(false);
+        (stream, hotkey)
+    };
+    clear_live_state_only(state, prompt_id);
+    state
+        .ws
+        .send(voiceinput_protocol::msg::ClientToServer::Cancel(
+            CancelPayload {
+                prompt_id: Some(prompt_id.to_string()),
+            },
+        ));
+    if is_hotkey {
+        let stopped = {
+            let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let stream = runtime.hotkey_stream.take();
+            runtime.recording_started = None;
+            stream
+        };
+        if let Some(sid) = stopped {
+            state
+                .capture
+                .stop_stream(Some(sid), AudioEndReason::Cancelled);
+        }
+        if let Ok(svc) = state.hotkey.lock() {
+            let _ = svc.force_reset_recording();
+        }
+    }
+    let capture_ui = {
+        let runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if runtime.commands_stream.is_some() {
+            CaptureUi::CommandsStreaming
+        } else {
+            CaptureUi::Off
+        }
+    };
+    state.mutate_ui(|ui| ui.capture = capture_ui);
+    logger::info(
+        "focus.cancel",
+        format!(
+            "prompt_id={prompt_id} stream_id={} hotkey={is_hotkey}",
+            stream_id.as_deref().unwrap_or("-")
+        ),
+    );
+    state.emit_toast("Фокус сменился — диктовка отменена");
+    state.emit_hud("Фокус сменился — диктовка отменена", "");
 }
 
 pub struct BackgroundReceivers {
@@ -542,7 +656,12 @@ impl AppState {
                 runtime.hotkey_stream.clone(),
             )
         };
-        if commands_stream.is_some() {
+        let press_focus = FocusSnapshot::capture();
+        if let Some(commands_stream) = commands_stream.clone() {
+            if let Some(focus) = press_focus {
+                let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.pending_focus = Some((commands_stream, focus));
+            }
             let action = if via_hold {
                 ButtonAction::Down
             } else {
@@ -579,6 +698,7 @@ impl AppState {
             runtime.hotkey_stream = Some(stream_id.clone());
             runtime.last_stream_id = Some(stream_id.clone());
             runtime.last_stream_sample = 0;
+            runtime.pending_focus = press_focus.map(|f| (stream_id.clone(), f));
         }
         self.mutate_ui(|ui| ui.capture = CaptureUi::PromptRecording);
         let frame_ms = voiceinput_protocol::FRAME_MS;
@@ -631,6 +751,14 @@ impl AppState {
             {
                 let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
                 runtime.hotkey_stream = None;
+                if runtime
+                    .pending_focus
+                    .as_ref()
+                    .map(|(sid, _)| sid == &stream_id)
+                    .unwrap_or(false)
+                {
+                    runtime.pending_focus = None;
+                }
             }
             self.capture
                 .stop_stream(Some(stream_id.clone()), AudioEndReason::HotkeyReleased);
@@ -666,6 +794,14 @@ impl AppState {
                 let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
                 runtime.hotkey_stream = None;
                 runtime.recording_started = None;
+                if runtime
+                    .pending_focus
+                    .as_ref()
+                    .map(|(sid, _)| sid == &stream_id)
+                    .unwrap_or(false)
+                {
+                    runtime.pending_focus = None;
+                }
             }
             self.capture
                 .stop_stream(Some(stream_id), AudioEndReason::Cancelled);
@@ -1079,20 +1215,45 @@ fn handle_state(state: &Arc<AppState>, payload: StatePayload) {
 }
 
 fn handle_recording_started(state: &Arc<AppState>, payload: RecordingStartedPayload) {
+    let cfg = state.config_snapshot();
+    let targets_self = payload.target_client_id.as_deref() == Some(cfg.client_id.as_str())
+        || (payload.target_client_id.is_none()
+            && payload.source_kind == SourceKind::MacMic
+            && payload.source_id == cfg.client_id);
+    let pending_focus = {
+        let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if runtime
+            .pending_focus
+            .as_ref()
+            .map(|(sid, _)| sid == &payload.stream_id)
+            .unwrap_or(false)
+        {
+            runtime.pending_focus.take().map(|(_, f)| f)
+        } else {
+            None
+        }
+    };
+    let focus = if targets_self {
+        pending_focus.or_else(FocusSnapshot::capture)
+    } else {
+        None
+    };
     let meta = PromptMeta {
         prompt_id: payload.prompt_id.clone(),
         stream_id: payload.stream_id.clone(),
         source_kind: payload.source_kind,
         source_id: payload.source_id.clone(),
         archive_requested: payload.archive_upload_requested,
+        targets_self,
+        focus,
     };
     {
         let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
         runtime.active_prompt = Some(meta.clone());
         runtime.remember_prompt(meta);
         runtime.recording_started = Some(Instant::now());
+        runtime.focus_cancelled = None;
     }
-    let cfg = state.config_snapshot();
     let is_ours_fresh = payload.source_kind == SourceKind::MacMic
         && payload.source_id == cfg.client_id
         && state
@@ -1275,6 +1436,12 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     if target.is_empty() {
         return;
     }
+    let expected_focus = prompt_focus(state, &payload.prompt_id);
+    if expected_focus.is_some() && !focus_matches_current(expected_focus.as_ref()) {
+        cancel_for_focus_loss(state, &payload.prompt_id).await;
+        return;
+    }
+    let expected_focus_pid = expected_focus.as_ref().map(|f| f.pid);
     let _guard = state.inject_lock.lock().await;
     let (delete_chars, insert_text, append_mode) = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
@@ -1302,7 +1469,7 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     let injector = Arc::clone(&state.injector);
     let insert_clone = insert_text.clone();
     let report = match tokio::task::spawn_blocking(move || {
-        injector.replace_live(delete_chars, &insert_clone)
+        injector.replace_live(delete_chars, &insert_clone, expected_focus_pid)
     })
     .await
     {
@@ -1322,6 +1489,12 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
                 g.inserted = target.clone();
             }
         }
+    } else if report.error.as_deref() == Some("focus_lost")
+        && !focus_matches_current(expected_focus.as_ref())
+    {
+        drop(_guard);
+        cancel_for_focus_loss(state, &payload.prompt_id).await;
+        return;
     }
     logger::debug(
         "ws.preview",
@@ -1337,6 +1510,8 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
 }
 
 async fn clear_live_preview(state: &Arc<AppState>, prompt_id: &str) {
+    let expected_focus = prompt_focus(state, prompt_id);
+    let expected_pid = expected_focus.as_ref().map(|f| f.pid);
     let _guard = state.inject_lock.lock().await;
     let delete_chars = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
@@ -1349,9 +1524,12 @@ async fn clear_live_preview(state: &Arc<AppState>, prompt_id: &str) {
             0
         }
     };
-    if delete_chars > 0 {
+    if delete_chars > 0 && focus_matches_current(expected_focus.as_ref()) {
         let injector = Arc::clone(&state.injector);
-        let _ = tokio::task::spawn_blocking(move || injector.replace_live(delete_chars, "")).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            injector.replace_live(delete_chars, "", expected_pid)
+        })
+        .await;
     }
 }
 
@@ -1406,11 +1584,14 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
         });
         return;
     }
+    let expected_focus = prompt_focus(state, &payload.prompt_id);
+    let expected_focus_pid = expected_focus.as_ref().map(|f| f.pid);
     let opts = InjectOptions {
         method: configured_method,
         restore_clipboard: cfg.injection.restore_clipboard,
         restore_delay_ms: cfg.injection.restore_delay_ms,
         unicode_char_delay_ms: cfg.injection.unicode_char_delay_ms,
+        expected_focus_pid,
     };
     if cfg.logging.log_transcripts {
         logger::debug(
@@ -1438,7 +1619,7 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
     };
     let report = match tokio::task::spawn_blocking(move || {
         if preview_delete > 0 {
-            let _ = injector.replace_live(preview_delete, "");
+            let _ = injector.replace_live(preview_delete, "", expected_focus_pid);
         }
         injector.inject(&text, &opts)
     })
@@ -1680,6 +1861,24 @@ async fn housekeeping_task(state: Arc<AppState>) {
                 state.mutate_ui(|ui| ui.capture = CaptureUi::Off);
             }
         }
+        // активная диктовка отменяется при смене фокусного приложения
+        let active_focus = {
+            let runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            runtime
+                .active_prompt
+                .as_ref()
+                .filter(|m| {
+                    m.targets_self
+                        && m.focus.is_some()
+                        && runtime.focus_cancelled.as_deref() != Some(m.prompt_id.as_str())
+                })
+                .map(|m| (m.prompt_id.clone(), m.focus.clone()))
+        };
+        if let Some((prompt_id, focus)) = active_focus {
+            if !focus_matches_current(focus.as_ref()) {
+                cancel_for_focus_loss(&state, &prompt_id).await;
+            }
+        }
         // локальный таймер записи для UI (обновляем раз в 0.5 c)
         let elapsed_changed = {
             let mut runtime = state.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -1779,4 +1978,43 @@ pub fn handle_reopen(app: &AppHandle) {
     state.select_self();
     // если окно настроек не открыто — не показываем его (клик = переключатель цели)
     platform_mac::restore_previous_focus();
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    fn app(pid: i32, bundle: Option<&str>) -> platform_mac::FrontmostApp {
+        platform_mac::FrontmostApp {
+            pid,
+            bundle_id: bundle.map(str::to_string),
+            name: None,
+        }
+    }
+
+    #[test]
+    fn focus_snapshot_matches_same_process() {
+        let snap = FocusSnapshot {
+            pid: 111,
+            bundle_id: Some("com.apple.TextEdit".into()),
+        };
+        assert!(snap.matches(&app(111, Some("com.apple.TextEdit"))));
+        assert!(snap.matches(&app(111, None)));
+    }
+
+    #[test]
+    fn focus_snapshot_rejects_switched_process_or_bundle() {
+        let snap = FocusSnapshot {
+            pid: 111,
+            bundle_id: Some("com.apple.TextEdit".into()),
+        };
+        assert!(!snap.matches(&app(222, Some("com.apple.TextEdit"))));
+        assert!(!snap.matches(&app(111, Some("com.alex.voiceinput.mac"))));
+        let no_bundle = FocusSnapshot {
+            pid: 111,
+            bundle_id: None,
+        };
+        assert!(no_bundle.matches(&app(111, Some("anything"))));
+        assert!(!no_bundle.matches(&app(222, Some("anything"))));
+    }
 }
