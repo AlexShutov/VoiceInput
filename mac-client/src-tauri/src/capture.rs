@@ -758,8 +758,7 @@ impl CaptureEngine {
                         self.close_raw();
                         self.pre_roll.clear();
                         {
-                            let mut ring =
-                                self.archive.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut ring = self.archive.lock().unwrap_or_else(|e| e.into_inner());
                             *ring = ArchiveRing::new(
                                 ring.native_rate(),
                                 ring.native_channels(),
@@ -772,11 +771,7 @@ impl CaptureEngine {
                         if self.strategy.is_warm() && self.raw_stream.is_none() {
                             if let Err(err) = self.ensure_raw_open() {
                                 logger::warn("capture.warm_open_failed", err.to_string());
-                                self.emit_error(
-                                    "mic_unavailable",
-                                    err.to_string(),
-                                    None,
-                                );
+                                self.emit_error("mic_unavailable", err.to_string(), None);
                             }
                         }
                     }

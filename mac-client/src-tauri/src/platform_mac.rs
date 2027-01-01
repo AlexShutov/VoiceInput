@@ -26,8 +26,7 @@ pub type CFRunLoopSourceRef = *mut c_void;
 pub type CGEventSourceRef = *mut c_void;
 pub type ObjcId = *mut c_void;
 pub type IONotificationPortRef = *mut c_void;
-pub type IOServiceInterestCallback =
-    unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void);
+pub type IOServiceInterestCallback = unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void);
 
 const CF_UTF8: u32 = 0x0800_0100;
 const CF_STRING_ENCODING_UTF8: u32 = CF_UTF8;

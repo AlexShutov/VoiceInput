@@ -88,6 +88,8 @@ struct LivePreviewState {
     prompt_id: Option<String>,
     inserted: String,
     submitted: bool,
+    sent_chars: usize,
+    last_target: String,
 }
 
 impl LivePreviewState {
@@ -96,20 +98,51 @@ impl LivePreviewState {
     }
 
     fn mark_submitted(&mut self) -> Option<String> {
-        if self.submitted || self.inserted.is_empty() {
+        if self.inserted.is_empty() {
             return None;
         }
         let prompt_id = self.prompt_id.clone();
+        let consumed = if self.last_target.is_empty() {
+            self.inserted.chars().count()
+        } else {
+            self.last_target.chars().count()
+        };
         self.submitted = true;
+        self.sent_chars = self.sent_chars.max(consumed);
         self.inserted.clear();
         prompt_id
+    }
+
+    fn effective_preview_text(&self, target: &str) -> String {
+        if !self.submitted {
+            return target.to_string();
+        }
+        trim_continuation(skip_leading_chars(target, self.sent_chars)).to_string()
     }
 
     fn reset(&mut self) {
         self.prompt_id = None;
         self.inserted.clear();
         self.submitted = false;
+        self.sent_chars = 0;
+        self.last_target.clear();
     }
+}
+
+fn skip_leading_chars(text: &str, count: usize) -> &str {
+    if count == 0 {
+        return text;
+    }
+    match text.char_indices().nth(count) {
+        Some((idx, _)) => &text[idx..],
+        None => "",
+    }
+}
+
+fn trim_continuation(text: &str) -> &str {
+    text.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | '—' | '–' | '-')
+    })
 }
 
 #[derive(Debug, Default)]
@@ -716,7 +749,9 @@ impl AppState {
         if let Some(prompt_id) = g.mark_submitted() {
             logger::info(
                 "preview.submitted",
-                format!("prompt_id={prompt_id}; финальный текст не будет вставлен повторно"),
+                format!(
+                    "prompt_id={prompt_id}; отправленная часть исключена, продолжение печатается дальше"
+                ),
             );
         }
     }
@@ -1610,25 +1645,22 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     }
     let expected_focus_pid = expected_focus.as_ref().map(|f| f.pid);
     let _guard = state.inject_lock.lock().await;
-    let already_submitted = {
-        let g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
-        g.is_submitted_for(&payload.prompt_id)
-    };
-    if already_submitted {
-        return;
-    }
     let (delete_chars, insert_text) = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.prompt_id.as_deref() != Some(payload.prompt_id.as_str()) {
             let old = std::mem::take(&mut g.inserted);
             g.prompt_id = Some(payload.prompt_id.clone());
             g.submitted = false;
+            g.sent_chars = 0;
+            g.last_target = target.clone();
             live_preview_delta(&old, &target)
         } else {
-            if g.inserted == target {
+            g.last_target = target.clone();
+            let effective = g.effective_preview_text(&target);
+            if g.inserted == effective {
                 return;
             }
-            live_preview_delta(&g.inserted, &target)
+            live_preview_delta(&g.inserted, &effective)
         }
     };
     let injector = Arc::clone(&state.injector);
@@ -1648,7 +1680,8 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     if report.ok {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.prompt_id.as_deref() == Some(payload.prompt_id.as_str()) {
-            g.inserted = target.clone();
+            let effective = g.effective_preview_text(&target);
+            g.inserted = effective;
         }
     } else if report.error.as_deref() == Some("focus_lost")
         && !focus_matches_current(expected_focus.as_ref())
@@ -1715,16 +1748,24 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
             .send(voiceinput_protocol::msg::ClientToServer::TextAck(ack));
         return;
     }
-    let preview_submitted = {
+    let _guard = state.inject_lock.lock().await;
+    let submitted_info = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_submitted_for(&payload.prompt_id) {
+            let delete = g.inserted.chars().count();
+            let suffix =
+                trim_continuation(skip_leading_chars(&payload.text, g.sent_chars)).to_string();
             g.reset();
-            true
+            Some((delete, suffix))
         } else {
-            false
+            None
         }
     };
-    if preview_submitted {
+    let (preview_submitted, submitted_delete, final_text) = match submitted_info {
+        Some((delete, suffix)) => (true, delete, suffix),
+        None => (false, 0, payload.text.clone()),
+    };
+    if preview_submitted && final_text.is_empty() {
         logger::info(
             "text.delivered",
             format!(
@@ -1796,14 +1837,15 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
             format!(
                 "prompt_id={} len={}",
                 payload.prompt_id,
-                payload.text.chars().count()
+                final_text.chars().count()
             ),
         );
     }
     let injector = Arc::clone(&state.injector);
-    let text = payload.text.clone();
-    let _guard = state.inject_lock.lock().await;
-    let preview_delete = {
+    let text = final_text.clone();
+    let preview_delete = if preview_submitted {
+        submitted_delete
+    } else {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.prompt_id.as_deref() == Some(payload.prompt_id.as_str()) {
             let n = g.inserted.chars().count();
@@ -1861,9 +1903,14 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
         logger::info(
             "text.delivered",
             format!(
-                "prompt_id={} method={}{}",
+                "prompt_id={} method={}{}{}",
                 payload.prompt_id,
                 report.method_used,
+                if preview_submitted {
+                    " after_submit=true"
+                } else {
+                    ""
+                },
                 if payload_auto_enter {
                     if enter_pressed {
                         " auto_enter=true pressed"
@@ -2234,23 +2281,45 @@ mod focus_tests {
     }
 
     #[test]
-    fn submitted_preview_suppresses_final_injection() {
+    fn submitted_preview_continues_after_enter_and_strips_sent_prefix() {
         let mut s = LivePreviewState {
             prompt_id: Some("p1".into()),
-            inserted: "черновик".into(),
+            inserted: "Первое сообщение".into(),
             submitted: false,
+            sent_chars: 0,
+            last_target: "Первое сообщение".into(),
         };
         assert_eq!(s.mark_submitted().as_deref(), Some("p1"));
         assert!(s.inserted.is_empty());
         assert!(s.is_submitted_for("p1"));
         assert!(!s.is_submitted_for("p2"));
-        // повторное нажатие Enter не сбрасывает флаг
+        assert_eq!(s.effective_preview_text("Первое сообщение"), "");
+        assert_eq!(
+            s.effective_preview_text("Первое сообщение, второе"),
+            "второе"
+        );
+        assert_eq!(
+            trim_continuation(skip_leading_chars("Первое сообщение. Дальше", 16)),
+            "Дальше"
+        );
+        // повторное нажатие без нового текста ничего не меняет
         assert_eq!(s.mark_submitted(), None);
+        // продолжение допечатано и отправлено вторым Enter
+        s.inserted = "второе".into();
+        s.last_target = "Первое сообщение, второе".into();
+        assert_eq!(s.mark_submitted().as_deref(), Some("p1"));
+        assert!(s.inserted.is_empty());
+        assert_eq!(s.effective_preview_text("Первое сообщение, второе"), "");
+        assert_eq!(
+            s.effective_preview_text("Первое сообщение, второе. Третье"),
+            "Третье"
+        );
         // новый промпт начинается с чистого состояния
         s.reset();
         s.prompt_id = Some("p2".into());
         s.inserted = "y".into();
         assert!(!s.is_submitted_for("p2"));
+        assert_eq!(s.effective_preview_text("y"), "y");
     }
 
     #[test]
