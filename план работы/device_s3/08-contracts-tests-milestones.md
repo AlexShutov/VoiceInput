@@ -79,7 +79,7 @@ struct AppEvent { AppEventKind kind; /* Button(tap|down|up), Cancel, TouchZone, 
 
 ## 4. Критерии приёмки MVP шайбы (P0–P5a; WoM/PreArmed — P4b)
 
-- [ ] Проект собирается и прошивается через ESP-IDF 5.5.4 / Espressif IDE; `sdkconfig.defaults`/разметка зафиксированы; документация сборки/прошивки/провижининга в `device_s3/firmware/README.md`; язык C++17/ООП/GoF по методологии.
+- [ ] Проект собирается и прошивается через выбранный ESP-IDF (предложено общий 5.5.5; fallback раздельные version для flavor при несовместимости LCD BSP) / Espressif IDE; `sdkconfig.defaults`/разметка зафиксированы; документация сборки/прошивки/провижининга в `device_s3/firmware/README.md`; язык C++17/ООП/GoF по методологии.
 - [ ] PINMAP.md зафиксирован по схеме Rev1.1 (INT1 QMI8658→GPIO8/R51, TP_INT→GPIO4, BOOT→GPIO0, INT2→3V3, VBUS→GPIO нет) и проверен на плате в P0/P1.
 - [ ] Аудио 16 кГц stereo PCM16 (MIC1/MIC2) идёт по WS кадрами 20 мс с корректным заголовком; DMA 6×240→320; уровень/порядок каналов проверены; без lossy-сжатия.
 - [ ] `hello`/`hello_ok` с токеном; `capture.start` (commands) → непрерывный поток; `capture.stop` → `audio.end`; на батарее `capture.start` отклоняется `error audio_unavailable` и сервер сразу берёт mic цели; button-поток (activation:"button") с pre-roll (фактическая длина; после deep sleep 0); `audio.end` по повторному `tap` (toggle, по умолчанию) или по отпусканию (hold); сервер (настоящий или эмулятор) принимает поток без ошибок.
@@ -96,7 +96,7 @@ struct AppEvent { AppEventKind kind; /* Button(tap|down|up), Cancel, TouchZone, 
 
 ## 5. Этапы разработки прошивки (ориентировочно)
 
-**P0. Среда и сборка (0.5–1 день)**: строгий gate `device_s3/AGENTS.md`: Espressif-IDE → пересобрать/прошить все примеры Waveshare (в т.ч. через MCP) → своё приложение → ручное ревью пользователя. Установить ESP-IDF 5.5.4, собрать пример `06_mic_test`, прошить, увидеть логи; создать проект `device_s3/firmware` (C++17, CMake) с BSP-компонентом и sdkconfig; зафиксировать UPSTREAM/revision; проверить чип/PSRAM/flash, запайку R51. Milestone: наш пустой проект собирается/шьётся/логирует; PINMAP.md сверён с платой и схемой Rev1.1 (INT1 GPIO8, TP_INT GPIO4, BOOT GPIO0, INT2 3V3, VBUS нет).
+**P0. Среда и сборка (0.5–1 день)**: строгий gate `device_s3/AGENTS.md`: Espressif-IDE → пересобрать/прошить все примеры Waveshare (в т.ч. через MCP) → своё приложение → ручное ревью пользователя. Установить ESP-IDF (предложено общий 5.5.5 для обоих flavor; проверить сборку LCD BSP/примеров LCD, исторически 5.5.4; fallback раздельный toolchain), собрать пример `06_mic_test`, прошить, увидеть логи; создать проект `device_s3/firmware` (C++17, CMake) с BSP-компонентом и sdkconfig; зафиксировать UPSTREAM/revision; проверить чип/PSRAM/flash, запайку R51. Milestone: наш пустой проект собирается/шьётся/логирует; PINMAP.md сверён с платой и схемой Rev1.1 (INT1 GPIO8, TP_INT GPIO4, BOOT GPIO0, INT2 3V3, VBUS нет).
 
 **P1. Bring-up платы (1–2 дня)**: mic test (stereo 16k в PSRAM), LCD/подсветка/тач, QMI8658 (данные + INT1 GPIO8 + ручная проверка WoM-последовательности), кнопки GPIO0, BQ27220/USB-детект по току, тач-wake GPIO4, проверка ext1 ANY_LOW. Milestone: периферия отвечает, PINMAP.md подтверждён на плате.
 
@@ -124,6 +124,6 @@ struct AppEvent { AppEventKind kind; /* Button(tap|down|up), Cancel, TouchZone, 
 - **Ток deep sleep**: утечки LCD/регуляторов/тача могут превысить сам WoM; измерить реально, при необходимости отключать/переводить в power-down тач/кодек/экран, проверить `gpio_hold`/изоляцию пинов в сне.
 - **CST816S в сне**: оставлять в low-power с INT wake (GPIO4) или выключать; проверить ток.
 - **Батарея/глубокий разряд**: при ≤3% не писать во флеш, экран «зарядите», сон; проверить наличие protection-платы аккумулятора.
-- **ESP-IDF 5.5.4/BSP**: не обновлять IDF без проверки сборки BSP; зафиксировать версии компонентов.
+- **ESP-IDF/BSP**: не обновлять выбранную версию IDF без проверки сборки BSP обоих flavor; зафиксировать версии компонентов.
 - **Память**: LVGL+буферы в PSRAM; не переполнить внутреннюю RAM стеками задач (особенно NimBLE/LVGL/WS); мониторить `heap_caps_get_free_size` для внутренней и PSRAM в логах.
 - **BLE (фаза 2)**: не включать в MVP, чтобы не рисковать сроками/питанием; если включать — проверить сосуществование с Wi-Fi во время потока.

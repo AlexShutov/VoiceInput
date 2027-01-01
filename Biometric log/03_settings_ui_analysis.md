@@ -65,8 +65,8 @@ Russian UI labels (product), code/docs English. Sidebar sections, each with SF-s
    - Микрофон: устройство, тест уровня, политика прогрева, pre-roll, архивное кольцо, команды на встроенном микрофоне.
    - Хоткей: режим (both/hold/tap), порог удержания, двойной тап, изменение клавиши, Esc-отмена.
    - Вставка: способ (clipboard/unicode), задержки, восстановление буфера, логирование текстов.
-4. **Голосовая блокировка (Voice Lock)** (new): статус модели/шаблона, привязка (телепромптер 3 предложения с подсветкой слов), тест голоса, перенос ключа на устройство, порог/чувствительность, удаление эталона.
-5. **Архив** — загрузка исходного качества (48 кГц FLAC), размер буфера/последняя загрузка, очистка временных файлов, путь архива (reveal).
+4. **Голосовая блокировка (Voice Lock)** (new): статус замка/шаблона/режима, привязка (телепромптер 3 предложения с подсветкой слов), тест голоса («Проверить голос»), порог/чувствительность, отключение замка на этом Mac, удаление голоса с этого Mac (per-device); одобрение перепривязки шайбы (`enroll.approve`); без переноса ключа между устройствами.
+5. **Архив** — загрузка исходного качества (48 кГц FLAC), размер буфера/последняя загрузка, очистка временных файлов, путь архива (reveal); режим хранения (`mac_local` полный архив на Mac / `puck_card` — карта шайбы LCD когда готова и включена), доступность карты/free space, диалог включения при `supported false→true`, предупреждение fallback, AMOLED — нет слота карты; очистка архива по активному режиму.
 6. **Права** — Микрофон / Универсальный доступ / Мониторинг ввода: статус-бейдж + кнопки «Запросить»/«Открыть настройки»/«Перепроверить»; подсказки.
 7. **Общие** — автозапуск, показ в Dock, иконка в строке меню, язык (ru/en задел), звуковые подтверждения, частицы/анимации настроек.
 8. **Диагностика / О программе** — версии сервера/клиента/protocol, логи, папки данных, «Открыть папку данных», сведения о лицензиях моделей.
@@ -81,7 +81,7 @@ Layout examples:
 
 | ID | Research question | Output |
 |---|---|---|
-| R-UI-1 | Inventory every field/action currently in `mac-client/index.html` + planned Voice Lock/transfer fields; group according to §4; detect redundant/missing settings | Field inventory + IA table |
+| R-UI-1 | Inventory every field/action currently in `mac-client/index.html` + planned Voice Lock/Archive storage fields (no transfer fields); group according to §4; detect redundant/missing settings | Field inventory + IA table |
 | R-UI-2 | Study macOS System Settings/HIG details: sidebar width/materials, card radii/paddings, row heights/typography, toggle/popup/secure field behavior, dark mode colors; capture reference measurements/screenshots | Design tokens (spacing/radius/colors/typography) |
 | R-UI-3 | Evaluate SwiftUI prototype vs Tauri restyle: `NavigationSplitView`, `Form(.grouped)`, SettingsAccess/SidebarSettingsKit; Tauri `window-vibrancy`/window effects, `hiddenTitleBar`/overlay traffic lights; accessibility (VoiceOver labels, focus order) | Prototype report + recommendation |
 | R-UI-4 | Decide whether to build a dedicated native SwiftUI server settings app now, or restyle existing Tauri window first and defer native app; define hub admin API/CLI surface needed by each | Decision + API list |
@@ -95,11 +95,11 @@ Layout examples:
 2. Replace `<nav class="tabs"><button>` with an accessible **sidebar list** (`role="listbox"/navigation`, selected item state) + detail pane; remove pill-button tabs completely. Keep URL/hash/deep-link to pane for tests.
 3. Window chrome: configure Tauri window (`titleBarStyle`/hiddenTitleBar overlay, traffic lights inset), sidebar vibrancy via `window-vibrancy` or Tauri effects, window size/restore, Cmd+, opens settings; verify dark/light and reduced motion.
 4. Convert every existing section to grouped cards/rows (label leading, control trailing, helper text, section headers); align controls grid; replace inline action buttons with row-level actions/status where appropriate; secure token field with reveal/copy icons; permission rows with semantic badges.
-5. Add **Voice Lock** pane: status card, teleprompter enrollment with per-word highlight (spans bound to `enroll.progress`), test voice score, template folder reveal, delete/re-enroll, **transfer key to device** list/button/confirm status (from plan `02_plan.md`).
+5. Add **Voice Lock** pane: status card (lock state/mode/voiceprint), teleprompter enrollment with per-word highlight (spans bound to `enroll.progress`), test voice score, template folder reveal, per-device delete/re-enroll («Удалить голос с этого Mac»), disable lock on this Mac, enrollment replacement approval row (`enroll.approve`); no key-transfer list/buttons. Archive pane adds dual storage status/controls per §9.
 6. Add **Обзор** pane (status + quick actions) and **Диагностика** pane (versions, data folder reveal, logs); move server check/language there or group logically.
 7. Feedback/validation: inline errors, dirty/saved indicator, disabled/enabled states, destructive confirmation sheets, loading/empty states, toasts consistent with System Settings style.
 8. Accessibility & keyboard: focus order, VoiceOver labels, Escape/enter handling, full keyboard navigation; ensure text contrast/dark mode.
-9. Tests: extend UI/main.ts state tests (pane selection, save triggers, Voice Lock teleprompter updates, transfer buttons); snapshot/screenshot comparison (light/dark) against reference System Settings style; keep existing Rust client tests (101) and `npm run build` green; manual visual review on macOS hardware.
+9. Tests: extend UI/main.ts state tests (pane selection, save triggers, Voice Lock teleprompter progress fixture replay, per-device delete/disable controls, Archive storage mode/capability dialog/fallback banner, clear scopes); snapshot/screenshot comparison (light/dark) against reference System Settings style; keep existing Rust client tests (101) and `npm run build` green; manual visual review on macOS hardware.
 10. Docs/knowledge: update `план работы/mac-client/01-app-ui-dock-tray.md`, `знания/mac-клиент.md`, session memory; record final tokens/screenshots.
 
 **Optional native SwiftUI track (if R-UI-3/R-UI-4 approves)**
@@ -110,7 +110,7 @@ Layout examples:
 - No buttons-as-tabs anywhere: navigation is a sidebar with grouped sections, icons, selection highlight (or native tabs if ever horizontal); keyboard/VoiceOver accessible.
 - Visual/structural match to macOS System Settings conventions (sidebar material, grouped rounded cards, label-left/control-right rows, native-looking switches/menus, semantic badges, restrained primary actions); consistent in light/dark mode.
 - All existing settings and actions remain reachable and functional; Save/apply semantics preserved; token never logged.
-- Voice Lock pane supports enrollment, teleprompter highlight, test, delete, and key transfer; layout holds at default/min window sizes and with long Russian labels.
+- Voice Lock pane supports enrollment, teleprompter highlight, test, per-device delete and lock toggle (no key transfer); Archive pane matches §9 (dual storage mode, card capability, enable dialog, fallback warning, scoped clear, AMOLED unavailable row); layout holds at default/min window sizes and with long Russian labels.
 - Existing tests plus new UI tests green; `npm run build` succeeds; manual review on macOS passes.
 
 ## 8. References

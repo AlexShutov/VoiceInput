@@ -1,5 +1,7 @@
 # Протокол VoiceInput — обзор
 
+> **Редакция 2027-01-01 (Voice Lock + AMOLED-1.75C):** контракты Voice Lock/dual archive (capability `archive_storage`, сообщения `archive.storage.*`/`archive.pending/ack/cleared`, `biometric.*`, `enroll.*`, `biometric.test.*`, gesture кнопки; удаление `biometric.transfer.*`) добавляются в **B1** как optional поля/сообщения с golden-фикстурами; до B1 действуют инварианты v1 ниже. Дизайн — `Biometric log/02_plan.md` §8, `04_puck_variants_and_archive_strategy.md`; аудит — `05_audit_2027-01-01.md`.
+
 Этот каталог — **единый контракт** между сервером (`server/`), macOS-клиентом (`mac-client/`), Windows-клиентом (`windows-client/`), прошивкой шайбы (`device_s3/`) и будущим агентом Hermes. Сервер — единственный владелец состояния (источники, цели, сессии, архив); клиенты и шайба — «тонкие» участники.
 
 Документ описывает принципы. Конкретные контракты — в файлах:

@@ -1,5 +1,7 @@
 # Протокол 05 — Идентификаторы, таймстампы, ошибки, лимиты, идемпотентность
 
+> **Редакция 2027-01-01 (Voice Lock):** в **B1** добавить коды `voiceprint_invalid`, `voiceprint_required` (future), `archive_storage_unavailable`, `enroll_failed`, причины `no_slot/no_card/mount_failed/unsupported_fs/not_writable/card_full`, статусы enrollment/test (`ok/insufficient_speech/inconsistent_speech/busy/failed/aborted`, `phrase_mismatch/score_low`); кнопочный `gesture` (`toggle|push_to_talk`) и приоритет кнопки на USB; старое условие long-press удалено. Дизайн — `Biometric log/02_plan.md` §7–§8; аудит — `05_audit_2027-01-01.md`.
+
 ## 1. Идентификаторы
 
 | ID | Формат | Генерация | Примечание |

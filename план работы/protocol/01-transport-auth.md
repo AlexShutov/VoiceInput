@@ -1,5 +1,7 @@
 # Протокол 01 — Транспорт, аутентификация, discovery, таймауты
 
+> **Редакция 2027-01-01 (Voice Lock):** `hello` capabilities расширяются в **B1** optional-полями `biometric{...}`, `archive_storage{...}`, `hardware:"lcd_1_85b"|"amoled_1_75c"`; enrollment-поток (`audio.begin{activation:"enrollment"}`) использует тот же транспорт/таймлайн, исключён из команд/роутинга/архива (B1–B3); `biometric.key` push после `hello_ok`/fallback `biometric.read` 1 с. Дизайн — `Biometric log/02_plan.md` §6, §8.1; аудит — `05_audit_2027-01-01.md`.
+
 ## 1. Сетевые параметры
 
 | Параметр | Значение v1 | Примечание |
