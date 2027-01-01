@@ -14,6 +14,7 @@ Target system: VoiceInput monorepo (Rust hub server on MacBook Pro M1 Pro 16 GB,
 5. **Enrollment:** online over Wi-Fi, one connected Russian text of 3 sentences read once, with a **teleprompter** on the puck: live TinyASR words are aligned to expected words (normalization + fuzzy alignment/Levenshtein), read words are highlighted darker, current word highlighted, next sentence appears when the sentence is confidently read. Server computes the embedding from the full recording and sends the key to the puck; TF card is optional for enrollment and later receives the reference recording and all prompt archives by push-back.
 6. **Archive:** server push-back after finalization in **FLAC lossless** (bit-exact PCM, same quality as WAV), mirrored Mac layout by date + `transcriptions.txt`, verified by SHA-256, idempotent queue, resume on reconnect/sleep; immediate next dictation does not conflict (audio uplink prioritized, download background/paused/resumed). Key stays in internal flash, so removing/corrupting TF card does not disable the lock; missing/corrupt key alone is fail-open (works on any voice).
 7. **Main risks:** threshold calibration on real Russian speech/puck mic/noise, teleprompter alignment robustness, puck UI frame rate under concurrent load (30 fps baseline, 60 fps light animations), push-back sync edge cases, replay spoofing (documented MVP limitation), and firmware base not yet built.
+8. **Voiceprint transfer:** the embedding is portable — enrolling once on the MacBook yields a 512-d vector (~3 KB with metadata) that can be pushed to the puck/another device over LAN in milliseconds, with no re-reading of enrollment text; the main caveat is microphone-domain mismatch (MacBook mic vs puck array), so transferred templates are flagged and optionally validated/adapted with one short ~5–8 s phrase. Full analysis in §13. Settings/config UI analysis (System Settings redesign) lives in [`03_settings_ui_analysis.md`](03_settings_ui_analysis.md).
 
 ---
 
@@ -340,7 +341,46 @@ Desk research based on local Waveshare BSP/examples (`device_s3_samples/.../01_l
 
 ---
 
-## 13. Sources
+## 13. Voiceprint key transfer across devices (provisioning without re-enrollment)
+
+### 13.1 Goal and feasibility
+Enroll voice once (e.g., on MacBook with the Voice Lock tab teleprompter), then bind the puck or another device by transferring the biometric key automatically instead of asking the user to read the 3-sentence text again.
+- A CAM++ voiceprint is one L2-normalized 512-float vector: 2048 B raw, `voiceprint.json` ≈3 KB. Transfer over LAN WS/HTTP takes milliseconds, needs no model inference and no audio upload; model/CPU/RAM cost on the target is zero (parse JSON, validate checksum, atomic write to LittleFS).
+- Text independence is satisfied: the vector represents voice characteristics, not the enrollment words; target verification only needs the same model/preprocessing version.
+- Feasibility: **high**. The open question is accuracy under microphone-domain mismatch, not mechanics.
+
+### 13.2 Main risk: microphone-domain mismatch
+- Enrollment on MacBook built-in mic (48 kHz mono) vs verification on puck ES7210 stereo 16 kHz + server beamforming (or Windows mic) is a cross-channel condition. Speaker embeddings are trained on varied channels, so cross-device matching usually works, but EER/score distributions degrade vs same-mic enrollment.
+- Our local sanity test already showed noise degrades scores (20/10/5 dB SNR → 0.82/0.63/0.51), while clean different speakers 0.09–0.16 and same-speaker halves 0.64–0.70; mic/channel mismatch is comparable or larger than noise in the worst case.
+- Mitigation hierarchy:
+  1. **Transferred template flagged with provenance** (`origin:"transferred"`, `transferred_from:"mac_mic"`, `parent_voiceprint_id`), per-source threshold/config; hub verifies puck audio against the transferred template (registered for that source).
+  2. **Optional post-transfer verification**: puck records one short phrase (~5–8 s, not the 3-sentence teleprompter); hub reports score vs transferred template; if comfortably above threshold → keep; if low → suggest adaptation. No mandatory re-reading.
+  3. **Optional one-phrase adaptation**: record one ~8–10 s sentence on the target mic → compute target-domain embedding → store as adapted template (`origin:"adapted"`) for that device; this is a short calibration, not full enrollment; fallback remains the full teleprompter enrollment.
+  4. Threshold calibration per origin/device in B8; experiment compares transferred vs same-device-enrolled score distributions (owner/impostor/noise/distance) on real puck hardware and later Windows.
+- If accuracy proves insufficient on hardware, policy can require full enrollment for the puck by default while still offering transfer as a convenience with visible "score check" indicator.
+
+### 13.3 Transfer flow options (recommended: server-mediated, confirm on target)
+- **Hub canonical registry** stores owner templates (`voiceprints` table with source_kind/device_id/origin/parent). Mac client folder remains portable copy; puck internal flash stores the imported key.
+- Triggers:
+  1. **From Mac Client (Voice Lock tab / server settings):** lists online devices (e.g., `puck-01`); button «Перенести голос на шайбу»; hub sends an offer over WS to the puck (or HTTP pull if hub push unavailable).
+  2. **From puck menu:** «Получить голос с MacBook» → hub finds owner template (prefer base enrolled template or explicit selection) → sends offer.
+  3. **Optional auto-offer at connect:** if puck has no valid key and hub has an owner template, hub offers at `hello_ok`; config `auto_transfer_offer=true` default; puck shows confirmation.
+- Offer/confirm: `biometric.transfer.offer {transfer_id, voiceprint, origin:{source_kind, device_id, label}, parent_voiceprint_id, require_confirm}`; puck shows Russian confirmation on screen («Перенести голос с MacBook Pro?» Да/Нет; replace warning if key exists; decline on timeout); on accept validate model/version/dim/checksum/norm → atomic write `/biometric/owner.vp` → reply `biometric.transfer.result {accepted:true, voiceprint_id, checksum}`; hub creates linked voiceprint record for target source and activates it; on decline/error target stays fail-open, hub marks transfer declined/failed.
+- For Mac/Windows clients: hub registry is canonical for `mac_mic`/`win_mic`; client receives/downloads template via API (`GET /api/v1/biometric/voiceprints/{id}`) or WS offer, saves folder `voiceprint.json`; hub registers linked source template; confirm in tab dialog.
+- Integrity/security: same model name/version/sha/preprocessing required (reject mismatch → fail-open + message); checksum verified; authenticated token RBAC (`client_token`/`puck_token`); only vector + metadata transferred (no raw audio by default; reference audio still syncs to TF separately); on-screen target confirmation prevents silent adoption by another puck; user can replace/delete per device.
+- Edge cases: target busy recording → defer offer or reject (`busy`) and retry; offline target → queue offer until connect (pending transfers table/config timeout); multiple pucks → target by `device_id`, not broadcast; transfer while connected updates hub cache via `biometric.updated`; model upgrade invalidates transferred templates (require re-enroll); conflicting local key → confirm replace; key on target remains authoritative for that device; deleting Mac template does not delete puck key; deleting hub registry template leaves target working until deletion/transfer.
+
+### 13.4 Resource cost
+Transfer is ~3 KB JSON over LAN (sub-50 ms + confirmation UX); validation ~ms; puck writes ~3 KB LittleFS; no model/CPU/RAM cost; hub DB row + provenance metadata. Only optional verification/adaptation uses existing embedding path (~28 ms per window).
+
+### 13.5 Validation experiments (B8)
+- Enroll owner on MacBook (teleprompter) → transfer template to puck-01 (mock/hardware) → collect owner genuine + impostor utterances on puck → compare cosine distributions and FRR/FAR with transferred template vs puck-enrolled template; tune threshold/option policy; document table in `Biometric log/` or `знания/`.
+- Repeat later for Windows mic; document whether one-phrase adaptation is recommended.
+
+### 13.6 Where biometric verification runs (clarification)
+- Verification inference and policy stay in the **hub server** process on the MacBook (all audio sources stream through it; single CAM++ ONNX worker, ~28 ms/window). The **Mac client** is the UI/control surface: Voice Lock tab, teleprompter enrollment, key transfer actions, HUD green/red indicator, local reference folder. This matches the user's mental model of "biometric lock on the Mac client" for UI/management while keeping one verification engine for puck + Mac + Windows; optional client-local inference is a later option, not required.
+
+## 14. Sources
 
 - WeSpeaker CAM++ ONNX: https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus (`voxceleb_CAM++.onnx` 29,292,449 B, Apache-2.0); WeSpeaker toolkit: https://github.com/wenet-e2e/wespeaker (Apache-2.0)
 - CAM++ paper: arXiv:2303.00332 "CAM++: A Fast and Efficient Network for Speaker Verification Using Context-Aware Masking"
