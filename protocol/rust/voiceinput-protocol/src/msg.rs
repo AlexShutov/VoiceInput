@@ -985,6 +985,9 @@ pub struct TextPayload {
     pub inject: bool,
     pub mode: String,
     pub created_at_ms: u64,
+    /// Голосовая команда «конец промпта и ввод»: после вставки текста нажать Enter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_enter: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1421,9 +1424,25 @@ mod tests {
             inject: true,
             mode: "paste".into(),
             created_at_ms: 1,
+            auto_enter: false,
         });
         let env = text.encode(None, None).unwrap();
         assert!(env.payload.get("final").is_some());
+        assert!(env.payload.get("auto_enter").is_none());
+        let auto = ServerToClient::Text(TextPayload {
+            prompt_id: "0195c1a0-1111-7222-8333-444455556666".into(),
+            transcript_id: None,
+            text: "привет".into(),
+            language: "ru".into(),
+            final_: true,
+            inject: true,
+            mode: "paste".into(),
+            created_at_ms: 1,
+            auto_enter: true,
+        });
+        let auto_env = auto.encode(None, None).unwrap();
+        assert_eq!(auto_env.payload["auto_enter"], json!(true));
+        assert_eq!(ServerToClient::decode(&auto_env).unwrap(), auto);
     }
     #[test]
     fn client_error_message_roundtrip() {

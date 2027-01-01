@@ -106,6 +106,15 @@ fn server_to_client_text_fixture_decodes() {
     let re = msg.encode(env.request_id.clone(), env.ts_ms).unwrap();
     let original: Value = serde_json::to_value(&env).unwrap();
     assert_eq!(serde_json::to_value(&re).unwrap(), original);
+    let auto = include_str!("../../../fixtures/v1/server_to_client_text_auto_enter.json");
+    let auto_env = parse_envelope_str(auto).unwrap();
+    match ServerToClient::decode(&auto_env).unwrap() {
+        ServerToClient::Text(p) => {
+            assert!(p.auto_enter);
+            assert_eq!(p.text, "Открой файл");
+        }
+        _ => panic!("expected auto_enter text"),
+    }
     let recorded = include_str!("../../../fixtures/v1/server_to_puck_recording_finalized.json");
     let rec_env = parse_envelope_str(recorded).unwrap();
     match ServerToPuck::decode(&rec_env).unwrap() {
