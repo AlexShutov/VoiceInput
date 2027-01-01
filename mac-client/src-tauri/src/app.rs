@@ -120,6 +120,30 @@ impl LivePreviewState {
         trim_continuation(&target[boundary..]).to_string()
     }
 
+    /// Atomically consume preview state for the final text: returns
+    /// `(preview_submitted, preview_delete_chars, text_to_inject)`. Caller holds
+    /// inject_lock; mark_submitted from the Enter event tap cannot interleave
+    /// between reading the state and resetting it.
+    fn take_for_final(&mut self, prompt_id: &str, text: &str) -> (bool, usize, String) {
+        if self.is_submitted_for(prompt_id) {
+            let delete = self.inserted.chars().count();
+            let final_trimmed = text.trim();
+            let boundary = sent_boundary_byte_index(&self.sent_text, final_trimmed);
+            let suffix = trim_continuation(&final_trimmed[boundary..]).to_string();
+            self.reset();
+            (true, delete, suffix)
+        } else {
+            let delete = if self.prompt_id.as_deref() == Some(prompt_id) {
+                let n = self.inserted.chars().count();
+                self.reset();
+                n
+            } else {
+                0
+            };
+            (false, delete, text.to_string())
+        }
+    }
+
     fn reset(&mut self) {
         self.prompt_id = None;
         self.inserted.clear();
@@ -1811,24 +1835,24 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
         return;
     }
     let _guard = state.inject_lock.lock().await;
-    let submitted_info = {
+    let expected_focus = prompt_focus(state, &payload.prompt_id);
+    let expected_focus_pid = expected_focus.as_ref().map(|f| f.pid);
+    // Read and reset the preview state in one critical section: an Enter arriving
+    // concurrently either marks the prompt submitted before this reset (suffix path)
+    // or sees a cleared state afterwards (no-op), never both "not submitted" and a
+    // later re-injection of the same prompt.
+    let (preview_submitted, preview_delete, final_text) = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
-        if g.is_submitted_for(&payload.prompt_id) {
-            let delete = g.inserted.chars().count();
-            let final_trimmed = payload.text.trim();
-            let boundary = sent_boundary_byte_index(&g.sent_text, final_trimmed);
-            let suffix = trim_continuation(&final_trimmed[boundary..]).to_string();
-            g.reset();
-            Some((delete, suffix))
-        } else {
-            None
-        }
-    };
-    let (preview_submitted, submitted_delete, final_text) = match submitted_info {
-        Some((delete, suffix)) => (true, delete, suffix),
-        None => (false, 0, payload.text.clone()),
+        g.take_for_final(&payload.prompt_id, &payload.text)
     };
     if preview_submitted && final_text.is_empty() {
+        if preview_delete > 0 {
+            let injector = Arc::clone(&state.injector);
+            let _ = tokio::task::spawn_blocking(move || {
+                injector.replace_live(preview_delete, "", expected_focus_pid)
+            })
+            .await;
+        }
         logger::info(
             "text.delivered",
             format!(
@@ -1885,8 +1909,6 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
         });
         return;
     }
-    let expected_focus = prompt_focus(state, &payload.prompt_id);
-    let expected_focus_pid = expected_focus.as_ref().map(|f| f.pid);
     let opts = InjectOptions {
         method: configured_method,
         restore_clipboard: cfg.injection.restore_clipboard,
@@ -1906,18 +1928,6 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
     }
     let injector = Arc::clone(&state.injector);
     let text = final_text.clone();
-    let preview_delete = if preview_submitted {
-        submitted_delete
-    } else {
-        let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
-        if g.prompt_id.as_deref() == Some(payload.prompt_id.as_str()) {
-            let n = g.inserted.chars().count();
-            g.reset();
-            n
-        } else {
-            0
-        }
-    };
     let injector_for_enter = Arc::clone(&state.injector);
     let payload_auto_enter = payload.auto_enter;
     let (report, enter_pressed) = match tokio::task::spawn_blocking(move || {
@@ -2385,6 +2395,39 @@ mod focus_tests {
         s.inserted = "y".into();
         assert!(!s.is_submitted_for("p2"));
         assert_eq!(s.effective_preview_text("y"), "y");
+    }
+
+    #[test]
+    fn quick_enter_and_final_race_orders_do_not_duplicate() {
+        let sent = "тестовый промт";
+        let final_text = "Тестовый промт.";
+        // Enter первым: финал не вставляет уже отправленное
+        let mut a = LivePreviewState {
+            prompt_id: Some("p1".into()),
+            inserted: sent.into(),
+            submitted: false,
+            sent_text: String::new(),
+            last_target: sent.into(),
+        };
+        assert_eq!(a.mark_submitted().as_deref(), Some("p1"));
+        let (submitted, delete, inject) = a.take_for_final("p1", final_text);
+        assert!(submitted);
+        assert_eq!(delete, 0);
+        assert!(inject.is_empty());
+        assert_eq!(a.mark_submitted(), None);
+        // Финал первым: preview заменён финалом один раз, поздний Enter — no-op
+        let mut b = LivePreviewState {
+            prompt_id: Some("p1".into()),
+            inserted: sent.into(),
+            submitted: false,
+            sent_text: String::new(),
+            last_target: sent.into(),
+        };
+        let (submitted, delete, inject) = b.take_for_final("p1", final_text);
+        assert!(!submitted);
+        assert_eq!(delete, sent.chars().count());
+        assert_eq!(inject, final_text);
+        assert_eq!(b.mark_submitted(), None);
     }
 
     #[test]
