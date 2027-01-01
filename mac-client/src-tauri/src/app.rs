@@ -1693,20 +1693,31 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
             0
         }
     };
-    let report = match tokio::task::spawn_blocking(move || {
+    let injector_for_enter = Arc::clone(&state.injector);
+    let payload_auto_enter = payload.auto_enter;
+    let (report, enter_pressed) = match tokio::task::spawn_blocking(move || {
         if preview_delete > 0 {
             let _ = injector.replace_live(preview_delete, "", expected_focus_pid);
         }
-        injector.inject(&text, &opts)
+        let report = injector.inject(&text, &opts);
+        let pressed = if report.ok && payload_auto_enter {
+            injector_for_enter.press_enter(expected_focus_pid)
+        } else {
+            false
+        };
+        (report, pressed)
     })
     .await
     {
-        Ok(report) => report,
-        Err(err) => InjectReport {
-            ok: false,
-            method_used: "clipboard_fallback".to_string(),
-            error: Some(format!("injection_task_failed: {err}")),
-        },
+        Ok((report, pressed)) => (report, pressed),
+        Err(err) => (
+            InjectReport {
+                ok: false,
+                method_used: "clipboard_fallback".to_string(),
+                error: Some(format!("injection_task_failed: {err}")),
+            },
+            false,
+        ),
     };
     let ack = TextAckPayload {
         prompt_id: payload.prompt_id.clone(),
@@ -1730,10 +1741,27 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
         logger::info(
             "text.delivered",
             format!(
-                "prompt_id={} method={}",
-                payload.prompt_id, report.method_used
+                "prompt_id={} method={}{}",
+                payload.prompt_id,
+                report.method_used,
+                if payload_auto_enter {
+                    if enter_pressed {
+                        " auto_enter=true pressed"
+                    } else {
+                        " auto_enter=true press_failed"
+                    }
+                } else {
+                    ""
+                }
             ),
         );
+        if payload_auto_enter && !enter_pressed {
+            logger::warn(
+                "text.auto_enter_failed",
+                format!("prompt_id={}", payload.prompt_id),
+            );
+            state.emit_toast("Текст вставлен, но Enter не нажат — проверьте фокус");
+        }
     } else {
         logger::warn(
             "text.delivery_failed",
