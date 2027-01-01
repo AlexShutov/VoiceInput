@@ -1,302 +1,343 @@
 # 01 — Research Report: Owner-Voice Biometric Lock ("Voice Lock") for VoiceInput
 
-Date: 2027-01-01. Author: agent research pass. Status: research findings, no production code.
+Date: 2027-01-01 (revised after design Q&A). Status: research findings, no production code.
 Target system: VoiceInput monorepo (Rust hub server on MacBook Pro M1 Pro 16 GB, Tauri 2 macOS client, Tauri 2 Windows client planned, ESP32-S3 Waveshare ESP32-S3-Touch-LCD-1.85B puck).
 
 ---
 
 ## 1. Executive summary
 
-1. **Feasibility: high.** Speaker verification (SV) with a small pretrained embedding network is a mature, off-the-shelf capability. A 7.2 M-parameter model (28 MB ONNX) produces a 512-dimensional voiceprint in ~28 ms for a 1.5 s utterance on one M1 Pro CPU core. No GPU and no new runtime stack are required: Rust's `ort` crate can run ONNX Runtime in the existing server process.
-2. **Where to compute: on the MacBook hub.** All audio (puck stereo, Mac mic, Windows mic) already flows through `voice-input-server`. Computing embeddings and decisions centrally gives one implementation, one threshold policy, one audit log, and lets the puck stay a thin device that only stores the key and renders the red-cross animation. This also satisfies the user requirement that "analysis is done on the MacBook".
-3. **What the puck stores:** a compact voiceprint key (~2–3 KB JSON or binary blob: 512 float32 embedding + model id + checksum + metadata) in internal flash; enrollment WAVs and the transferable key go through the TF/microSD card.
-4. **When the hub reads the puck key:** at **puck connection time** — every WebSocket connect/`hello` (boot, wake, Wi-Fi reconnect, USB power-on). The server issues a `biometric.read` request and the puck returns its stored key; the hub caches it for the session. This is the natural "plug in / connect" moment, costs ~2–3 KB on the wire, and guarantees freshness after re-enrollment. Motion/WoM is not identity-related and should not trigger key reads; a USB/charging transition can be an optional refresh trigger.
-5. **When verification happens:** as a gate at prompt start (first ~1.5 s of speech), continuously during recording (1.5 s windows every 1 s, reject on 2 consecutive misses) and once more before text delivery. On rejection the ASR output is not parsed/delivered, live preview is cleared, and the puck shows a red cross over its normal recording animation.
-6. **Enrollment:** text-independent speaker verification does not require the user to repeat the enrollment phrase during dictation. The displayed prompt exists to standardize a ~6–10 s clean sample and to make casual replay harder (a random prompt can be added later). Three takes averaged into a centroid are recommended; a single 10 s take is acceptable for the MVP.
-7. **Per-device templates:** the same owner is enrolled separately on each microphone domain (puck array, MacBook built-in mic, Windows mic). This avoids the largest accuracy risk — microphone/domain mismatch — and matches the user's requirement that every device has its own reference-voice folder.
-8. **Main risks:** threshold calibration on real user voice/noise, short utterances, replay spoofing (a recorded owner voice can pass), and the firmware work needed on the puck. None is a blocker. Hardware note: the board has a **TF/microSD slot**, not a USB-A host port; "флешка" should be a TF card unless USB-C OTG host mode is deliberately built.
+1. **Feasibility: high.** Speaker verification (SV) with a small pretrained embedding network is mature. A 7.2 M-parameter model (28 MB ONNX) produces a 512-d voiceprint in ~28 ms for a 1.5 s utterance on one M1 Pro CPU core; no GPU or new runtime stack is needed (`ort` ONNX Runtime bindings in the Rust server).
+2. **Compute location: MacBook hub.** All audio already flows through `voice-input-server`; verification runs there. The puck stores only the key (~3 KB in internal flash), streams stereo 16 kHz audio, runs the enrollment teleprompter UI and green/red animations, and downloads archives to its TF card via server push-back.
+3. **Verification semantics (revised): segment-wise gating, not whole-prompt reject.** Biometric windows classify speech intervals as owner vs not owner. Only owner-verified text is parsed/previewed/typed; foreign speech is ignored and shows a red animation; owner speech resumes parsing and turns animation green. The prompt continues to its stop condition regardless.
+4. **Ambient vs button modes:** on USB ambient (always-listening commands), the voiceprint is the lock for the **start/stop command phrases**: only owner's «начало промпта» starts (and wakes screen/green animation), only owner's «конец промпта» ends; idle stranger talk or owner speech without start phrase triggers nothing. Button mode starts immediately on press, stops on second press or large timeouts (TODO), ignores voice command phrases, and uses the same segment-wise gating during recording.
+5. **Enrollment:** online over Wi-Fi, one connected Russian text of 3 sentences read once, with a **teleprompter** on the puck: live TinyASR words are aligned to expected words (normalization + fuzzy alignment/Levenshtein), read words are highlighted darker, current word highlighted, next sentence appears when the sentence is confidently read. Server computes the embedding from the full recording and sends the key to the puck; TF card is optional for enrollment and later receives the reference recording and all prompt archives by push-back.
+6. **Archive:** server push-back after finalization in **FLAC lossless** (bit-exact PCM, same quality as WAV), mirrored Mac layout by date + `transcriptions.txt`, verified by SHA-256, idempotent queue, resume on reconnect/sleep; immediate next dictation does not conflict (audio uplink prioritized, download background/paused/resumed). Key stays in internal flash, so removing/corrupting TF card does not disable the lock; missing/corrupt key alone is fail-open (works on any voice).
+7. **Main risks:** threshold calibration on real Russian speech/puck mic/noise, teleprompter alignment robustness, puck UI frame rate under concurrent load (30 fps baseline, 60 fps light animations), push-back sync edge cases, replay spoofing (documented MVP limitation), and firmware base not yet built.
 
 ---
 
-## 2. Requirements distilled from the user's description
+## 2. Requirements distilled from the user's description and Q&A
 
-| # | Requirement | Consequence for design |
+| # | Requirement | Consequence |
 |---|---|---|
-| R1 | Each device (Mac, puck, Windows) has a folder with the owner's reference voice | Per-device storage layout; reference WAV + voiceprint JSON; server registry mirrors/validates them |
-| R2 | Enrollment on puck: insert flash card, choose an on-screen menu item, read displayed text, recording is saved to the flash card | TF-card staging folder, puck enrollment UI (State machine), WAV writer, prompt text in Russian, on-screen "done / remove card" |
-| R3 | Analysis is done on the computer (MacBook); fingerprint/key is sent back to the puck | Hub native model + CLI/HTTP analysis; key written to TF card and imported by puck into internal flash |
-| R4 | Puck stores the biometric key/fingerprint | Internal flash key file (~2–3 KB), verified import, atomic write |
-| R5 | When dictation starts in the puck, MacBook (or Windows in its role) must read the key stored on the puck; best time to be researched | Server reads key over WS at connect/hello and caches it; refresh rules in §7 |
-| R6 | If another person dictates, voice must not be parsed; puck animation runs and a red cross lights up | Server-side rejection decision, no text delivery, `biometric.result` event to puck UI, LVGL red-cross overlay animation |
-| R7 | Same mechanism on Mac via a client tab: button, choose/record the reference phrase/text | macOS settings tab ("Voice Lock"), record → upload to server → save local template; HUD red cross / toast on rejection; no preview/text inserted |
-| R8 | Research feasibility, implementation options, resource consumption, especially on the puck; write detailed report + plan (in English) | This report and `02_plan.md` |
-
-Implicit acceptance criteria:
-- Verification latency must not disturb the dictation UX noticeably (target: total added latency ≤1.5 s at prompt start, hidden behind ASR buffering where possible).
-- Resource cost on the MacBook must be negligible compared with the MLX TinyASR server (~200–225 MB RSS, GPU/Metal).
-- The puck must remain able to dictate when the key is missing/corrupted (unless the user opts into fail-closed).
-- Tokens/voiceprints are not logged; audio stays on the home LAN.
+| R1 | Each device has a reference-voice folder | Per-device storage layout (puck internal key + TF reference; Mac/Windows folder with reference WAV + `voiceprint.json`) |
+| R2 | Enrollment on puck: read displayed Russian text; live teleprompter with word highlighting; 3 sentences read once | Online WS enrollment session, live ASR alignment on hub, progress events to puck UI, LVGL teleprompter screens |
+| R3 | Analysis on MacBook; voiceprint key sent back to puck | Hub CAM++ embedder; key delivered over WS `biometric.key.set`; stored in internal LittleFS |
+| R4 | Puck stores the biometric key | Internal flash `/biometric/owner.vp` ~3 KB; TF not used for key |
+| R5 | Hub reads key from puck when it connects | Every puck WS connect (`hello` → `biometric.read` → `biometric.key`), cached per session; refresh rules in §7 |
+| R6 | Another person's speech not parsed; animation green/red per speaker; ambient commands locked to owner voice | Per-window biometric mask; word-level filtering by timestamps; command-phrase speaker verification in ambient mode; `biometric.state` live events to puck and clients |
+| R7 | Mac client tab records the reference (teleprompter too); same segment-wise mechanism | Voice Lock tab in settings; live enrollment flow; local folder; HUD red indicator; owner-only preview; owner-gated commands on built-in mic |
+| R8 | Feature active automatically when key exists; fail-open without key; settings toggle/delete later (TODO); UI Russian | Fail-open policy; config/UI defaults Russian; TODO list in README |
+| R9 | All prompts and reference recording stored on TF card via server push-back; FLAC lossless; works even if user immediately starts a new prompt | Server delivery queue, HTTP/WS push-back with Range/ack, atomic card writes, sync ledger, background task with audio priority |
+| R10 | Puck must render beautiful animations at 30–60 fps while recording/sending audio, streaming to Mac, displaying teleprompter/live text, and downloading archives | Task/core budget, LVGL dirty-area animations, benchmark on hardware; research in §12 |
 
 ---
 
-## 3. What exists in speaker verification (research landscape)
+## 3. What exists in speaker verification (landscape)
 
 ### 3.1 Task formulation
 
-- **Speaker verification (SV)** answers "is this utterance spoken by the enrolled speaker?" using an **utterance-level embedding** compared with the enrolled template by cosine similarity (optionally with score normalization). It is **text-independent** for modern neural models: the spoken words do not matter, only voice characteristics.
-- **Speaker identification (SID)** picks among N profiles; **diarization** segments who spoke when. Neither is needed for MVP; the design allows multiple profiles later.
-- **Enrollment** extracts a template from one or more utterances of the owner; averaging L2-normalized embeddings (centroid) improves robustness.
-- **Verification scores**: cosine similarity typically in [-1, 1]; thresholds are dataset/domain-specific. VoxCeleb-trained models reach sub-1% EER on clean VoxCeleb1-O trials, but deployed accuracy on a specific microphone/room/noise is different — local calibration is mandatory.
-- **Anti-spoofing / liveness** (replayed or synthetic speech detection) is a separate research area (ASVspoof, AASIST, replay detection). Not part of the embedding model; a documented limitation for MVP.
+- **Speaker verification (SV)** answers "is this utterance spoken by the enrolled speaker?" using an utterance-level embedding compared with a template by cosine similarity. Modern neural models are **text-independent** (any phrase works; no need to repeat enrollment text).
+- **Enrollment**: template from one or more utterances; averaging L2-normalized embeddings (centroid) improves robustness. One long connected passage (~25–30 s) gives comparable or better coverage than repeated short takes.
+- **Scoring**: cosine similarity in [-1, 1]; thresholds are dataset/domain-specific. VoxCeleb-trained models reach sub-1% EER on clean VoxCeleb1-O trials; deployed accuracy on a specific mic/room/noise needs local calibration.
+- **Anti-spoofing/liveness** (replay/synthetic) is a separate research area (ASVspoof, AASIST); documented MVP limitation.
 
-### 3.2 Model families and candidates
+### 3.2 Candidate models
 
 | Model / family | Source / license | Embedding / params / size | Notes |
 |---|---|---|---|
-| **CAM++ (VoxCeleb)** — recommended | WeSpeaker (`wenet-e2e/wespeaker`, Apache-2.0); HF `Wespeaker/wespeaker-voxceleb-campplus` | 512-d, **7,236,516 params**, `voxceleb_CAM++.onnx` **29.3 MB** | Native ONNX export with inputs `feats [B,T,80]` → `embs [B,512]`; Apache-2.0; CPU-friendly; benchmarked locally (§4) |
-| CAM++ 192-d (CN/EN) | 3D-Speaker / FunASR (`funasr/campplus`, Apache-2.0) | 192-d, ~28 MB PyTorch `.bin` | Smaller key (768 B), but requires PyTorch→ONNX conversion or FunASR runtime; trained mainly Chinese/English, Russian unverified |
-| CAM++ multilingual (MLX port) | `mlx-community/campplus_multilingual_16k_advanced` (converted from ModelScope `speech_campplus_sv_zh_en_16k-common_advanced`) | 512-d, MLX `weights.npz` 28 MB | Could run on Metal via MLX; license field unclear on HF; unnecessary since CPU ONNX is fast enough |
-| ECAPA-TDNN | SpeechBrain `speechbrain/spkrec-ecapa-voxceleb`, Apache-2.0 | 192-d, `embedding_model.ckpt` ~83 MB (+ classifier 5.5 MB) | Reported **0.80% EER** on VoxCeleb1-test (cleaned); heavier disk/memory; ONNX export requires care; well-known baseline |
-| WeSpeaker ResNet34-LM | `pyannote/wespeaker-voxceleb-resnet34-LM`, wrapper CC-BY-4.0 | 256-d class config, ~26.6 MB `pytorch_model.bin` | Strong accuracy; pyannote/Torch inference or manual ONNX export; CC-BY-4.0 attribution required |
-| NVIDIA TitaNet-small / large | NVIDIA NeMo, CC-BY-4.0 (`nvidia/speakerverification_en_titanet_large`) | small ~6 M, large ~23 M; 192/512-d | NeMo toolchain heavy; community ONNX conversions exist but less simple; good accuracy |
-| x-vector / TDNN, i-vector/GMM-UBM | Kaldi / classic | 512-d x-vector; older i-vector | Legacy baselines, superseded by ECAPA/CAM++ |
-| Picovoice Eagle | commercial SDK (proprietary) | on-device SV SDK | Cross-platform desktop/mobile/IoT; license cost; could avoid ONNX runtime but adds vendor dependency; not needed |
-| Silero VAD (already in stack) | MIT | — | Detects speech, not speaker identity; useful to trim silence before embedding |
+| **CAM++ (VoxCeleb)** — recommended | WeSpeaker (`wenet-e2e/wespeaker`, Apache-2.0); HF `Wespeaker/wespeaker-voxceleb-campplus` | 512-d, **7,236,516 params**, `voxceleb_CAM++.onnx` **29.3 MB** | Native ONNX inputs `feats [B,T,80]` → `embs [B,512]`; Apache-2.0; CPU-friendly; benchmarked locally (§4) |
+| CAM++ 192-d (CN/EN) | 3D-Speaker / FunASR (`funasr/campplus`, Apache-2.0) | 192-d, ~28 MB PyTorch `.bin` | Smaller key (768 B), needs PyTorch→ONNX or FunASR runtime; Russian unverified |
+| CAM++ multilingual (MLX) | `mlx-community/campplus_multilingual_16k_advanced` | 512-d MLX `weights.npz` 28 MB | Metal/MLX path; license unclear; unnecessary because CPU ONNX is fast enough |
+| ECAPA-TDNN | SpeechBrain `spkrec-ecapa-voxceleb`, Apache-2.0 | 192-d, checkpoint ~83 MB | Reported 0.80% EER VoxCeleb1-test cleaned; heavier disk/memory; ONNX export manual |
+| WeSpeaker ResNet34-LM | `pyannote/wespeaker-voxceleb-resnet34-LM`, wrapper CC-BY-4.0 | 256-d, ~26.6 MB bin | Strong; needs pyannote/Torch or conversion; attribution required |
+| NVIDIA TitaNet small/large | NVIDIA NeMo, CC-BY-4.0 | 192/512-d, ~6/23 M params | Strong; heavy NeMo toolchain; community ONNX conversions |
+| x-vector / i-vector | Kaldi/classic | 512-d / older | Legacy baselines |
+| Picovoice Eagle | commercial SDK | on-device SV SDK | Proprietary/licensed; not needed |
+| Silero VAD (already in stack) | MIT | — | Speech detection, not identity; useful for trimming/window gating |
 
-**Recommendation rationale (CAM++ VoxCeleb ONNX):**
-- Apache-2.0 (simplest license), native ONNX (works with Rust `ort` and Python `onnxruntime`), smallest deployable footprint among strong models (7.2 M params, 28 MB), 512-d embedding gives better discrimination than 192-d for a modest key size (2 KB vs 0.75 KB — irrelevant for storage).
-- CPU inference is already fast enough (55–60× realtime on one core) that GPU/MLX is unnecessary; this avoids coupling voice lock to the MLX ASR server.
-- VoxCeleb includes many speakers/accents/languages; speaker embeddings generalize reasonably to Russian, but this must be validated on the owner's real speech during calibration (milestone B6).
+**Recommendation:** CAM++ VoxCeleb ONNX — Apache-2.0, native ONNX, 7.2 M params/28 MB, 512-d, CPU 54–60× realtime; avoids coupling to MLX/GPU; validate Russian/owner accuracy in calibration.
 
 ### 3.3 Rust integration options
 
 | Option | Pros | Cons |
 |---|---|---|
-| **`ort` crate (ONNX Runtime bindings)** + pure-Rust Kaldi fbank (`kaldi-fbank` crate exists) — recommended | In-process, fast, no Python sidecar; consistent across server/CLI; model pinned as a file | ONNX Runtime binary/lib loading details on macOS (build config); must reproduce WeSpeaker CMVN preprocessing exactly |
-| Python sidecar / extend `mlx-venv` | Reuse existing Python/MLX environment; quick prototyping; MLX CAM++ port exists | Extra process/RPC; couples voice lock to MLX supervisor lifecycle; slower startup; modeling code in Python alongside Rust server |
-| Pure Rust neural inference (Candle / tract) | No C++ runtime dependency | ONNX model conversion/reimplementation of CAM++ ops; more work, risk of mismatch |
-| Commercial SDK (Picovoice Eagle) | Ready-made enrollment/verification APIs | Proprietary licensing, unclear ESP32 support, vendor lock-in |
+| **`ort` crate + pure-Rust Kaldi fbank (`kaldi-fbank`)** — recommended | In-process, fast, no Python; shared by server/CLI; model pinned file | ONNX Runtime linking on macOS; preprocessing parity (fbank+CMVN) must be tested |
+| Python sidecar / `mlx-venv` | Quick reuse of existing Python env; MLX CAM++ port | Extra process/RPC; couples lifecycle to MLX supervisor; slower startup |
+| Pure Rust (Candle/tract) | No C++ runtime | Model ops conversion/reimplementation risk |
+| Commercial SDK (Picovoice Eagle) | Ready enrollment/verification APIs | License/vendor lock-in, unclear ESP32 relevance |
 
-Preprocessing to reproduce (validated in the local benchmark): 16 kHz mono float PCM; 25 ms windows / 10 ms shift; 80 mel bins, low 20 Hz, high 8 kHz; no dither at inference; per-utterance mean normalization (CMVN: subtract feature mean across time) before the network; L2-normalize the output embedding and target template; score = dot product.
+Preprocessing (validated in benchmark): 16 kHz mono float; 25 ms window / 10 ms shift; 80 mel bins (20–8000 Hz); no dither at inference; per-utterance mean normalization (CMVN: subtract feature mean over time); L2-normalize embedding and template; cosine = dot product. CMVN mattered (different-speaker cosine 0.40 without vs 0.16 with it in the sanity test).
 
 ---
 
 ## 4. Local benchmark (measured on this MacBook)
 
-Environment: MacBook Pro 14" M1 Pro, macOS, Python 3.13 venv, `onnxruntime 1.32.0` CPUExecutionProvider (single intra/inter-op thread), `kaldi-native-fbank`, model `Wespeaker/wespeaker-voxceleb-campplus/voxceleb_CAM++.onnx` downloaded to a temp directory; test audio: two SpeechBrain VoxCeleb examples (`example1.wav` 3.26 s male; `example2.flac` 2.07 s female).
+Environment: MacBook Pro 14" M1 Pro, macOS; Python 3.13 venv; `onnxruntime 1.32.0` CPUExecutionProvider, single intra/inter-op thread; `kaldi-native-fbank`; model `Wespeaker/wespeaker-voxceleb-campplus/voxceleb_CAM++.onnx` in temp dir; audio SpeechBrain examples (`example1.wav` 3.26 s male, `example2.flac` 2.07 s female).
 
 ### 4.1 Graph facts
+- Input `feats` float32 `[B,T,80]`; output `embs` float32 `[B,512]`; opset 14.
+- Initializers **7,236,516** parameters; file **29,292,449 bytes**.
+- No built-in feature extraction: fbank+CMVN caller-side.
 
-- Input: `feats` float32 `[B, T, 80]`; output: `embs` float32 `[B, 512]`.
-- ONNX opset 14; initializers total **7,236,516** parameters; file **29,292,449 bytes**.
-- No built-in feature extraction: fbank + CMVN must be computed by the caller.
+### 4.2 Latency (1 thread, median repeated runs)
 
-### 4.2 Latency (1 thread, median of repeated runs)
+| Audio | ONNX ms | fbank ms | Total ms | RTF |
+|---|---|---|---|---|
+| 0.8 s | 15.9 | — | ~17 | ~47× |
+| 1.0 s | 19.8 | — | ~21 | ~48× |
+| 1.5 s | 26–27 | 1.2–1.3 | **~28** | **~54×** |
+| 2.0 s | 34.7 | — | ~36 | ~55× |
+| 3.0 s | 50.0 | — | ~51 | ~59× |
+| 5.0 s | 81.4 | — | ~82 | ~61× |
+| 10.0 s | 160 | — | ~162 | ~62× |
 
-| Audio duration | Frames (10 ms) | ONNX ms | fbank ms | Total ms | Realtime factor |
-|---|---|---|---|---|---|
-| 0.8 s | 78 | 15.9 | — | ~17 | ~47× |
-| 1.0 s | 98 | 19.8 | — | ~21 | ~48× |
-| 1.5 s | 148 | 26–27 | 1.2–1.3 | **~28** | **~54×** |
-| 2.0 s | 198 | 34.7 | — | ~36 | ~55× |
-| 3.0 s | 298 | 50.0 | — | ~51 | ~59× |
-| 5.0 s | 498 | 81.4 | — | ~82 | ~61× |
-| 10.0 s | 998 | 160 | — | ~162 | ~62× |
+- Cold session load ~130 ms (once per process).
+- Session-only RSS 109 MiB after load, peak 141 MiB (Python+ORT); `onnx` package load inflated to 199 MB in one script. Rust `ort` estimate 50–100 MB incremental; measure in B2.
 
-- Cold session creation/load: **~130 ms** (once per process lifetime).
-- `onnx` package load inflated the script peak to 199 MB; session-only measurement: **109 MiB RSS after load**, **141 MiB peak** after all inference workloads. These are Python + ORT numbers; the Rust `ort` figure must be measured during B2 (estimate: model 28 MB weights + ORT/runtime buffers ≈ 50–100 MB RSS increment).
-
-### 4.3 Score sanity checks (not an EER measurement)
+### 4.3 Score sanity checks (not EER)
 
 | Pair | Cosine |
 |---|---|
-| Example 1 vs Example 2 (different speakers) | 0.15–0.16 (halves: 0.15 / 0.089) |
-| Example 1 halves (same speaker) | 0.70 |
-| Example 2 halves (same speaker) | 0.64 |
-| Example 1 + white noise 20 dB SNR vs clean half | 0.82 |
-| Example 1 + white noise 10 dB SNR | 0.63 |
-| Example 1 + white noise 5 dB SNR | 0.51 |
-| First 0.5 s vs full utterance | 0.63 |
+| Different speakers | 0.15–0.16 (halves 0.15 / 0.089) |
+| Same speaker halves | 0.70 / 0.64 |
+| Same speaker + noise 20/10/5 dB SNR | 0.82 / 0.63 / 0.51 |
+| 0.5 s vs full utterance | 0.63 |
 
-Interpretation:
-- Clean separation between speakers is large (0.09–0.16 vs 0.64–0.70), supporting a starting threshold around **0.40** (with an uncertainty band).
-- Noise degrades scores progressively; 5 dB SNR still scored 0.51 for the same speaker, but a threshold too high could reject noisy speech. This justifies **multi-window hysteresis** and local calibration rather than a single hard cutoff.
-- Short audio (<1 s) is less reliable; require ≥0.6–0.8 s of speech per window.
-- CMVN mattered: without mean normalization the different-speaker cosine was 0.40 instead of 0.16; preprocessing parity is critical.
-- These are single-pair sanity checks on English VoxCeleb audio, not Russian puck audio; threshold calibration on the owner's real voice/device is a required milestone step.
+Interpretation: clean separation is large; noise degrades scores; short audio (<1 s) less reliable; hysteresis/window voting and local calibration are required. Threshold placeholder 0.40 with uncertainty margin 0.05 is reasonable to start.
 
 ---
 
 ## 5. Resource analysis
 
-### 5.1 Hub server (MacBook Pro M1 Pro, 16 GB)
+### 5.1 Hub server (M1 Pro, 16 GB)
+- Disk: model 28 MB; templates ~3 KB/device; reference WAVs ~1–3 MB/device; archive already exists.
+- RAM: ~50–100 MB incremental estimate (Python reference peak 141 MB); existing hub ~15 MB + MLX ~200–225 MB; fine.
+- CPU: 0% idle; ~3% of one core while recording with 1.5 s windows every 1 s; enrollment teleprompter alignment adds tiny ASR word matching (reuses live ASR word timestamps) + embedding once (~160 ms for 25–30 s audio); push-back queue uses existing archive encode (already done for Mac archive).
+- GPU: none (CPU ONNX).
+- Network: key read ~3 KB per puck connect; enrollment audio stream 64 KB/s (existing WS path); push-back download from server to puck uses existing audio HTTP endpoint (Range/ETag) or dedicated stream.
 
-| Resource | Estimate / measurement |
-|---|---|
-| Disk (model) | 28 MB ONNX, pinned in `$DATA/models/` with SHA-256 manifest (same pattern as TinyASR) |
-| Disk (templates/metadata) | ~3 KB per device template in server registry; raw reference WAVs kept per-device (~0.5–1 MB each); negligible |
-| RAM | One resident ORT session: measured Python peak ~141 MB; Rust estimate ~50–100 MB incremental. Existing hub ~15 MB idle + MLX ~200–225 MB; total remains far below 16 GB |
-| CPU while idle | 0% (no inference without speech) |
-| CPU while recording (gate) | 1.5 s window every 1.0 s: ~28 ms/s ≈ **~2.8% of one core**; final check (≤5 s window) ~80 ms once; command-stream gating only on speech/energy, not continuous silence |
-| Latency added | Pre-gate verdict after ~1.5 s speech + ~28 ms compute; ASR runs in parallel on buffered audio so final text latency is mostly unaffected; preview may start ~1.5 s later in strict mode |
-| GPU | Not used (CPU ONNX); no contention with MLX/Metal ASR |
-| Network | Key read at puck connect: ~3 KB JSON (base64 2.7 KB + metadata) per connect; enrollment upload: 0.3–1.3 MB WAV over LAN or TF card |
+### 5.2 Mac/Windows client
+- No neural model in MVP (hub verifies audio from `mac_mic`/`win_mic`).
+- Adds: enrollment teleprompter UI + recording/upload via WS live session (reuses existing capture/stream), local folder (`reference.*` + `voiceprint.json`), HUD/indicator, preview filtering logic/clearing. Memory trivial.
 
-### 5.2 Mac / Windows client
-
-- No neural model required in MVP (server verifies audio received from the client's mic). Client only records enrollment audio (CoreAudio/WASAPI 48 kHz → upload), stores reference folder, sends/receives WS events, and shows HUD/red-cross.
-- Additional runtime memory: WAV recording buffer (~1–2 MB for 10 s native-quality audio or streamed), template JSON (~5 KB), UI tab. No persistent CPU.
-
-### 5.3 Puck (ESP32-S3R8: 240 MHz dual-core, 512 KB SRAM + 8 MB PSRAM, 16 MB flash, TF slot, 500 mAh battery)
-
-| Aspect | Finding |
-|---|---|
-| Verification compute | None in MVP; only key storage, checksum verification (mbedTLS SHA-256 ~ms), JSON parsing (~3 KB), TF FAT read/write, WS message handling |
-| Key storage | 512 float32 = 2048 B raw; base64 ~2.7 KB; full JSON with metadata ~3.2 KB. LittleFS file `/biometric/owner.vp` (or tiny binary + JSON header); atomic tmp+rename. NVS blob is also viable if ≤~2 KB binary form (float16 = 1024 B or int8 = 512 B), but LittleFS avoids NVS blob-size constraints and is simpler for a 3 KB structured key. |
-| Enrollment audio footprint | Stereo 16 kHz PCM16 on TF: 64 KB/s → 10 s = 640 KB; mono 320 KB. Stream directly to the TF file in small chunks (4–16 KB) — no large PSRAM buffer needed. FAT32, ASCII long names (`take1.wav`, `enroll.json`, `voiceprint.json`). |
-| TF slot | SDMMC 4-bit: CLK GPIO15, CMD GPIO14, D0 16, D1 17, D2 12, D3 13 → `/sdcard` (from PINMAP Rev1.1/BSP). Already planned by the firmware plan; no pin conflict with audio/I2C/LCD/IMU. GPIO12–17 are RTC-capable, but no wake source uses them. |
-| USB-C | Schematic: D_N/D_P wired to ESP32-S3 native USB (GPIO19/20), console is USB-Serial-JTAG; no USB-A port. A literal USB flash drive would require USB OTG host mode (same PHY as Serial/JTAG → console unavailable while host mode runs, or debug via UART pads) and VBUS 5 V sourcing/role negotiation on the Type-C port. High friction; **TF card is the practical "flash card"** . |
-| UI animation | LVGL is already the UI stack; red-cross overlay is a simple image/vector + animation timer; no extra compute concerns (same as existing recording animation). |
-| Power | Enrollment on USB power recommended (screen + TF write for ~20 s); negligible battery cost; key read on WS connect is ~milliseconds. |
-| Optional on-device matching (not MVP) | Possible with ESP-DL/TFLM: MFCC front-end + tiny TDNN/CNN (~100–500 KB int8), ~20–80 ms per window on one core, ~1–3 mA while active; accuracy unvalidated, mic-domain consistent. ESP-SR provides VAD/NS/wake-word but no ready-made speaker-verification model. Defer unless offline locking without hub is required. |
-
-### 5.4 Total added footprint (MVP)
-
-- MacBook: +28 MB disk, +~50–100 MB RSS, ~3% of one CPU core while recording, zero GPU.
-- Puck: ~3 KB internal flash, TF card staging (~0.7 MB per take), 0% CPU for matching.
-- Clients: a few KB template + reference WAV; no model.
-- Feasible with wide margin on all devices.
+### 5.3 Puck (ESP32-S3R8)
+- No verification compute. Key storage 3 KB internal LittleFS. Enrollment online streams existing stereo audio + UI teleprompter/alignment events; reference pushed to TF later. Archive push-back writes only bytes (no decode/encode) to TF with 4–16 KB buffers. Details in §12.
 
 ---
 
-## 6. Enrollment media and workflow research (puck + TF card)
+## 6. Enrollment UX and teleprompter research
 
-### 6.1 Why TF/microSD rather than USB-A flash drive
+### 6.1 Text and takes
+- Model text-independent: any Russian text is fine; repeating identical phrases is unnecessary.
+- Chosen scheme: **one connected Russian text of 3 sentences (~25–30 s total)** read once. Sentences should cover varied vowels/consonants; avoid tongue-twisters; natural pace; normal distance/volume.
+- Reference audio is stored on hub (`$DATA/biometric/enroll/<voiceprint_id>/enroll.flac` or WAV), used to compute the template and kept for later re-computation; same file is queued to TF card (`/voiceinput/biometric/ref/<voiceprint_id>/`).
+- Key computed as embedding of the full recording (or centroid of per-sentence embeddings — choose one implementation; centroid per sentence may be slightly more robust and allows partial retry, recommended if sentence boundaries are known). With full recording ~25–30 s, ONNX inference ~0.4 s once; negligible.
 
-- The Waveshare board exposes a TF card slot wired to the ESP32-S3 SDMMC peripheral in 4-bit mode; the BSP reference examples include `02_sd_card` and a settings service that mounts `/sdcard`.
-- The user-facing flow "insert flash card into puck" maps naturally to a microSD/TF card. It can be removed and inserted into the MacBook via a cheap USB-C/TF reader; the MacBook already has no card slot.
-- USB-C port role: it is the native USB port (GPIO19/20) used for USB-Serial/JTAG console/provisioning; host mode for a USB stick is theoretically supported by ESP32-S3 USB OTG, but the board is wired as a device/sink, USB_SERIAL_JTAG and USB OTG share the PHY, and VBUS sourcing would need verification. Treat USB-stick support as out-of-scope unless the user insists.
+### 6.2 Teleprompter alignment algorithm (hub-side)
+Goal: know which expected words the user has read to highlight them on the puck screen in near real time, without rushing the user.
+- Expected text: 3 sentences stored in config; server sends sentence text/words once at enrollment start (`enroll.text`).
+- Observed speech: TinyASR live streaming session (`MlxAsrStream` already exists) yields partial/commit words with timestamps; server normalizes tokens (lowercase, strip punctuation, `ё→е`, strip spaces) and aligns observed words against the expected sentence word list.
+- Alignment: monotonic pointer over expected words + local fuzzy matching (Levenshtein distance ≤1–2 depending word length; or token similarity ratio ≥0.7) within a small window ahead; skip inserted/filler words; allow missed words (ASR errors) without stalling; track `matched_words` (indices), `current_word`, `sentence_index`.
+- Progress event (`enroll.progress`): sentence index, matched/marked word indices or ranges, current word index; sent on changes (roughly 2–10 Hz) to puck/client. UI highlights matched words dark/colored, current word (e.g., outlined/brighter), unread normal.
+- Sentence completion: when matched ratio ≥ threshold (e.g., 0.8 of words matched in order, or last expected word reached with tolerance) → advance to next sentence, send new sentence text; if user pauses/misreads, stays; optional per-sentence retry not needed in first version.
+- Completion: after last sentence matched or user taps "Готово"/timeout, stop enrollment session; hub computes embedding; returns `biometric.key.set`/`enroll.done` with voiceprint JSON; puck validates/imports key to LittleFS. If alignment stalls/ASR fails, allow manual finish after ≥minimum duration (e.g., 20 s) so enrollment is never blocked; highlight is UX, not correctness requirement.
+- CPU/latency: reuses live ASR; matching is trivial string ops; progress updates small; no extra audio compute.
 
-### 6.2 Offline TF enrollment workflow (user's described scenario)
+### 6.3 Enrollment flow (online, TF optional)
+1. Puck/user selects "Привязать голос" (menu). Requires WS online to hub (else screen shows "Нет связи с сервером"; TF offline enrollment deferred TODO).
+2. `enroll.begin {source:"puck", device_id, session_id}` → hub replies `enroll.text {sentences:[...], enrollment_seconds_min}`; puck shows sentence 1 and words.
+3. Puck streams audio frames (16 kHz stereo PCM16, same capture path; can be a dedicated stream not starting a prompt) to hub during reading; hub runs live ASR + alignment, sends `enroll.progress {sentence_index, marked_words, current_word, ...}`. Puck UI updates highlights.
+4. When complete (or manual finish), puck sends `enroll.finish {session_id}`; hub stops ASR, builds embedding, stores reference, creates `voiceprint.json` with `source.kind=puck`, sends `enroll.done {voiceprint}` (or via `biometric.key.set`), enqueues reference push-back to TF.
+5. Puck validates (dim 512, finite, norm ~1, model/checksum, schema), writes `/biometric/owner.vp` atomically, sets enrolled flag/voiceprint_id; UI shows success; next `hello`/`biometric.updated` reports key; hub currently connected already has it.
+6. TTS not needed; no audio playback required (optional beep later).
 
-1. Puck (USB-powered or awake) — user inserts the TF card; puck mounts `/sdcard`.
-2. User opens the puck's enrollment menu item (touch long-press / settings sector; exact gesture defined in the firmware plan). Screen shows a Russian prompt text and a recording countdown/level. A `BiometricEnrollmentSession` State object handles: Idle → Prompt → Recording → Saving → Done → Import (when `voiceprint.json` found) → Idle.
-3. Puck records stereo 16 kHz PCM16 (MIC1/MIC2, as in normal capture) for each take (~8–10 s), writes `takeN.wav` + `enroll.json` into `/voiceinput/biometric/` on the TF card. `enroll.json` includes schema, device_id, hardware, source=`puck`, prompt text, timestamps, take list. Writes are flushed and flushed/closed before showing "remove card".
-4. Card moved to the MacBook. The Mac analyzes with the hub's model (either the running server via `POST /api/v1/biometric/enroll`, or an offline CLI `voice-input-server biometric analyze …` that uses the same crate/model without the server running). Preprocessing must use the **same beamforming** as live puck audio (stereo→mono BF on the server) to keep enrollment/verification domains aligned.
-5. The analysis produces `voiceprint.json` (normalized centroid embedding, model id, dim, threshold, metadata, checksum) written back to the TF card's `/voiceinput/biometric/` folder.
-6. Card back into the puck. Puck detects `voiceprint.json`, validates schema/model/dim/checksum, atomically copies it to internal `/biometric/owner.vp`, updates a cached hash/status flag, shows "Голос привязан" (voice bound). Optionally the TF copy is kept as backup/reference.
-7. Key availability: puck announces `biometric.enrolled=true` in `hello`; hub reads key via `biometric.read` on connect; verification becomes active.
+### 6.4 Mac client Voice Lock tab (Russian UI)
+- Same teleprompter flow using `mac_mic` stream: `enroll.begin {source:"mac_mic", client_id}`, hub returns sentences, live ASR alignment events drive word highlighting in the Tauri tab; finish → hub computes template for `mac_mic`, returns voiceprint; client saves `reference.wav` (original captured audio) + `voiceprint.json` into its folder; hub stores registry copy.
+- Tab also: status (template present, voiceprint id, date, threshold), "Перепривязать", "Удалить эталон" (delete local + hub template; fail-open), "Проверить голос" (record ~3–5 s, show score/verdict), "Показать папку"; settings toggle/delete later per TODO.
+- Validation/loading of teleprompter text via hub config; progress events should render smoothly (highlight words via DOM spans; not high performance issue in webview).
 
-Alternative online convenience: when the puck is connected over Wi-Fi, an enrollment session can upload the WAVs/`enroll.json` to the hub over WS or HTTP; the hub computes the template and pushes it back to the puck inside `biometric.key.set` (same validation/import path). The TF-card flow stays the canonical offline fallback.
-
-### 6.3 Mac client enrollment tab
-
-- Settings window gets a "Voice Lock" tab: status (model ready, template present, threshold), prompt text (Russian), big "Record" button with countdown/level meter, playback, "Compute voiceprint & enable", "Test voice" (score readout), "Delete template", advanced threshold slider, "Reveal folder".
-- Recording is done by the client at native quality (48 kHz mono) through the existing capture stack; the client uploads the WAVs + metadata to the hub `POST /api/v1/biometric/enroll` (source=`mac_mic`, client_id). The hub resamples to 16 kHz, computes the template, stores it in the canonical registry, returns `voiceprint.json`; the client writes `reference.wav` (original recording) + `voiceprint.json` into `~/Library/Application Support/com.alex.voiceinput.mac/biometric/`.
-- The same server-side verification is applied to audio arriving from `mac_mic`; on rejection the client clears preview, shows a red-cross HUD/toast, and no text is inserted. (Optionally in a later phase the client can verify locally with the shared crate; not needed because the hub runs on the same MacBook.)
-
-### 6.4 Per-device templates
-
-- A template is tied to its microphone domain: `puck-01` template computed from puck audio; `mac_mic` template from the MacBook mic; `win_mic` later. This avoids enrolling on a Mac mic and verifying on puck mic (domain mismatch can drop scores significantly).
-- Speaker identity label `owner` groups templates across devices; the hub selects the template matching the current source of the prompt. Multiple owners/profiles can be added later by extending the key with a profile id.
+### 6.5 TF card reference storage
+- Path `/voiceinput/biometric/ref/<voiceprint_id>/enroll.flac` (+ optional `enroll.json` metadata: prompt text, device_id, date, model/sha); delivered by push-back queue like archive; if card absent/full, remains queued on hub. This lets the owner recompute/re-fingerprint later (re-enroll offline on Mac if needed).
 
 ---
 
 ## 7. When should the hub read the key from the puck? (timing research)
 
-Options considered:
-
 | Moment | Pros | Cons | Verdict |
 |---|---|---|---|
-| **WS connect / `hello`** (boot, wake, reconnect, network change) | Natural "connected" event; exactly when the hub learns the puck exists; key is small (~3 KB); always fresh after re-enrollment; re-read on every reconnect; no extra state machine on the puck | Costs one round trip at connect (~5–20 ms LAN); must handle absent/invalid key | **Recommended primary trigger** |
-| Boot/wake before WS | Same as connect because WS connect follows boot/wake; WoM pre-arm does not connect/power identity | No independent benefit | Covered by connect |
-| USB/charging transition | User's mental model "plugged the puck in → hub reads key"; cheap refresh; catches a card re-import while connected | USB plug-in is detected via BQ27220 current sign (sticky hysteresis), not a GPIO; in deep sleep plugging USB does not wake the puck; key usually unchanged | Optional refresh trigger (re-read on `power_source` change / charging event) |
-| Recording start (lazy fallback) | Only read when needed; catches key rotation without reconnect | Adds WS RTT before first verdict only if key not cached; sessions already fetch at connect | Fallback only if no key cached |
-| WoM / motion (accelerometer) | Earliest wake signal | Motion has nothing to do with identity; WoM only wakes screen/pre-roll and does not necessarily initiate WS connect; pointless traffic | Not used |
-| Periodically / polling | — | Wasteful; key changes only via explicit re-enrollment | Not used |
+| **WS connect / `hello`** (boot, wake, reconnect, network change) | Natural “connected” event; always fresh after re-enrollment; small (~3 KB); re-read on reconnect; no extra puck state machine | One round trip (~5–20 ms LAN); handle absent/invalid | **Recommended primary trigger** |
+| Boot/wake before WS | Same as connect (WS connect follows boot/wake) | No independent benefit | Covered |
+| USB/charging transition | User mental model “plugged in → hub reads key”; cheap refresh; catches re-import while connected | USB detected by BQ27220 current hysteresis, not GPIO; deep sleep plug-in does not wake puck; key rarely changes | Optional refresh trigger on `power_source` change |
+| Prompt start (lazy fallback) | Only if needed; catches rotation without reconnect | Adds RTT only if cache empty | Fallback only when no cached key |
+| WoM / motion | Earliest wake signal | Identity-unrelated; WoM does not necessarily connect WS | Not used |
+| Polling | — | Wasteful | Not used |
 
-**Recommendation:** read at **every puck WS connect (`hello` exchange)**; cache keyed by `puck device_id` + `boot_id`/`voiceprint_id`/checksum for the session; refresh if the puck reports a new voiceprint id/hash (`biometric.updated` or changed `hello` field) or on a power-source transition; keep a lazy re-read before prompt start if the cache is empty. The same rule for Mac/Windows clients: their template metadata is provided at `hello` and the vector is loaded from the hub registry (uploaded via HTTP at enrollment). This matches the user's preference ("лучше при подключении шайбы").
+**Recommendation:** read key at every puck WS connect (server `biometric.read` → puck `biometric.key`), cache per session keyed by `device_id`/`voiceprint_id`/checksum; refresh on reconnect, on `biometric.updated`/changed hash, optionally on power-source transition; no WoM reads. Mac/Windows template metadata comes from `hello` capability / hub registry; client local folder can re-upload `voiceprint.json` if hub registry missing.
+
+With internal key storage, the key is available even when TF card is removed/corrupt; fail-open occurs only when the key itself is absent/invalid.
 
 ---
 
-## 8. When and how to verify during dictation
+## 8. Verification semantics research (revised: segment-wise gating)
 
-### 8.1 Three-stage gate
+### 8.1 Modes and behavior summary
 
-1. **Start gate** (strict mode): once the prompt starts (start phrase, puck button, client hotkey), collect the first ~1.2–1.5 s of speech (trim silence with VAD/energy). Compute embedding (~28 ms) and compare. ASR may already run on the buffered audio, but preview/finalization is withheld until a verdict (or played optimistically and cleared on reject — simpler is to withhold). If rejected → abort prompt, no parse, send rejection UI event.
-2. **Continuous gate**: while recording, emit a 1.5 s speech window every ~1.0 s. Maintain hysteresis: reject when 2 consecutive windows fall below `threshold - margin` (e.g., 0.35 if threshold is 0.40); a single uncertain window does not reject. This catches an owner starting and another person continuing. Cost ~3% of one core.
-3. **Final gate**: before delivering final text, verify an embedding computed from up to the last ~5 s (or whole prompt capped at 5 s) of speech. Reject if below threshold, even if earlier windows passed — protects against someone else taking over near the end.
+**Ambient commands mode (USB, always-listening commands stream):**
+- Idle: biometric gates command phrases. Voiceprint verifies speech around a detected command phrase:
+  - Owner says «начало промпта» → accepted → screen wakes, green animation, prompt starts, audio streams, ASR output parsed.
+  - Foreign voice says «начало промпта» → rejected → nothing happens: no screen wake, no animation, no prompt.
+  - Owner speech without start phrase → nothing (screen stays off).
+  - Foreign chatter → nothing.
+- During prompt: sliding windows classify speech segments:
+  - Owner segment → text parsed/previewed/ticker updated; animation green.
+  - Foreign segment → its speech is not parsed (words filtered out); animation red cross (over normal animation).
+  - Owner resumes → green again, parsing continues.
+  - Stop phrase «конец промпта» accepted only from owner; foreign stop phrase ignored and prompt continues (its speech not parsed anyway). Owner stop phrase is cut from audio/text by timestamps as existing command logic; auto-enter command («конец промпта и ввод») also only from owner.
+  - Auto-stop silence/5-min limit unchanged (standard behavior).
+- Prompt not aborted by foreign speech; full audio archived; text includes only owner-verified segments.
 
-- **Commands stream / USB always-listening**: do not run verification on silence. When the start command is detected, gate the prompt with the window covering the command phrase + following speech (~1.5 s); if another speaker said "начало промпта", the prompt starts briefly and is rejected, puck shows red cross, no text. Alternatively a pre-command gate can be added later if false starts matter.
-- **Short utterances**: require ≥0.6–0.8 s speech; if the whole prompt is shorter, run a single check at the final gate (score only) and apply the configured policy (recommended: reject if clearly below threshold, allow if uncertain band).
-- **Max prompt length**: 5 min; sliding windows cost is linear and negligible; window audio is kept in a small ring (≤2 s) — no extra PSRAM/large buffer.
-- **Decision outputs**: `verified`, `rejected`, `uncertain`, `disabled` (no template/policy off). Only `rejected` blocks parsing/delivery; `uncertain` never aborts mid-prompt (falls to final gate).
-- **Rejection behavior** (proposed, pending user choice): immediately finalize as rejected; do not run/keep ASR text; clear client preview (existing failed/cancelled clearing path); archive audio (optional) with `biometric_status=rejected`; daily transcriptions line `[не распознано: voiceprint_rejected]` (same pattern as failed prompts); send `biometric.result rejected` to puck and target client; puck overlays red cross animation on its normal recording/preview animation for ~2 s; Mac/Windows client HUD red cross/toast.
+**Button mode (battery or button trigger):**
+- Button press → screen wakes and recording starts immediately. Stop: second button press, or large timeouts/limits (exact values TODO; existing 5-min limit/auto-stop as baseline).
+- Voice command phrases are not parsed (existing D18), so «конец промпта» from anyone does nothing; button needed.
+- During recording same segment-wise green/red gating: owner → green + parse; foreign → red + not parsed; owner resumes → green + parse. If only silence, neutral animation; if foreign speech only, red animation, empty text.
+- Button mode start does not require prior biometric verification; first window decides parsing.
 
-### 8.2 Thresholds and calibration
+**Mac client (built-in mic, hotkey and optional voice commands):**
+- Same segment-wise logic: preview/typing only owner-verified words; foreign speech not typed; red HUD/indicator while foreign; green + typing resumes on owner. Voice commands on built-in mic (if enabled) are owner-gated like ambient mode.
 
-- Start from cosine threshold **0.40**, reject margin 0.05, min speech 600 ms, window 1500 ms, hop 1000 ms. These are placeholders until calibrated.
-- Calibration procedure (B6): on each device record owner genuine takes (3–5 utterances in normal use + noisy/distant) and impostor takes (2–3 other speakers). Compute score distributions; pick threshold maximizing margin (target FRR < ~1–3%, FAR as low as possible for household). Store threshold in template/server config.
-- Score normalization (AS-norm with cohort) is a later accuracy upgrade if cross-condition scores overlap; not needed for MVP.
-- Model/domain mismatch: per-device templates; enrollment and verification use identical mic + BF pipeline; for puck TF enrollment, analyze the stereo recording with the server BF exactly as live.
+### 8.2 Window algorithm (proposed)
+- Tape mono 16 kHz after hub BF (puck) / client resample; energy or existing VAD trims silence; keep ≤2 s rolling window buffer.
+- Window: 1500 ms of speech, hop 1000 ms (`window_ms`, `hop_ms` configurable); embedding ~28 ms; cosine vs template. State per window: `owner` (score ≥ threshold), `foreign` (score < threshold − margin), `uncertain` (between).
+- Hysteresis: require 2 consecutive foreign windows to flip animation to red / mark segment foreign? For animation responsiveness, flip red on first clearly-foreign window; for parsing safety, emit text only for words whose midpoints lie in windows confirmed owner (or hold fragments until owner confirmed). Need balance latency vs safety:
+  - Proposed streaming policy: maintain owner-verified time mask; emit words to preview/ticker only when their interval overlaps confirmed owner windows and not foreign windows; when verdict changes, withheld tail is released or dropped accordingly. Startup delay ≈1 window (~1.2–1.5 s) at prompt start / after silence / after speaker change. Config `strict_segment_gate=true`; alternative lenient mode emits optimistically and removes foreign words on verdict (more complexity, not default).
+  - Boundary words with uncertain verdict: hold until next window or drop if next is foreign (default drop at boundary if uncertain > one hop).
+- Commands gating: when ASR matches a start/stop command candidate phrase in commands stream/prompt, extract audio span covering phrase plus small margin (≥ min speech ~1.2 s including nearby speech); compute embedding; accept only if owner (`cache command verdict` keyed by phrase span to avoid repeats). For stop phrase during prompt, gate before executing stop/auto_enter; if foreign → ignore candidate (cursor continues). Latency added negligible vs command detection latency (~2.5–4.8 s already observed).
+- No whole-prompt reject: final transcript = concatenation of owner-verified segments; audio archive = full prompt. Final `biometric.result` is a summary: `status:"verified"|"partial"|"none"|"disabled"|"error"`, `owner_coverage`, `foreign_ms`, mean score; DB stores status/coverage.
+- Empty owner speech prompt: proposed finalize with empty text, no client insertion; status `none`; archive kept; daily transcript entry `[нет речи владельца]` (TBD in TODO; implementation default).
+- Accuracy factors: threshold calibration per device/voice; 1–1.5 s windows are more reliable than <1 s (0.5 s sanity cosine 0.63); noise degrades scores (5 dB → 0.51); per-device templates avoid mic mismatch; enrollment and verification use identical BF/pipeline.
 
 ### 8.3 Latency budget
-
-| Stage | Added latency |
+| Stage | Latency |
 |---|---|
-| Key read at connect | ~5–20 ms RTT, one-time |
-| Start gate | verdict after ~1.2–1.5 s speech + ~28 ms compute; hides under ASR buffering if preview is withheld; final text unaffected in most cases |
-| Continuous windows | ~28 ms per second on one background worker; no blocking of audio/ASR tasks (spawn_blocking / dedicated actor) |
-| Final gate | ~50–80 ms for ≤5 s window before text delivery |
+| Key read at connect | ~5–20 ms RTT one-time |
+| Command gate (ambient) | +~28 ms after candidate phrase detected; audio window buffer minimal (verdict uses already received audio) |
+| Segment gating live preview | first words delayed by ~1 window (~1.2–1.5 s) at start and after speaker switch; steady-state streaming resumes; animation flip after ~1 window |
+| Embedding compute | ~28 ms per 1.5 s window, every 1 s hop ≈ 3% one core; final summary ~50–80 ms |
+| Enrollment teleprompter | alignment string ops per ASR partial (~10 Hz); highlight lag ≈ ASR partial latency (~0.3–0.6 s streaming delay + command path ~1 s) acceptable |
 
-### 8.4 Spoofing and limitations
-
-- Replay attack (playing a recording of the owner) and synthetic voice cloning can pass; the displayed enrollment prompt reduces trivial replays only during enrollment. Later options: random phrase challenge displayed at prompt start and checked by TinyASR word match; anti-spoofing model (AASIST-style) as a second head; not MVP.
-- Twins/close voices, illness, whisper, distant speech can cause false rejects; fail-open default and threshold control mitigate lockout; user can re-enroll or temporarily disable lock.
-- Encryption at rest: templates are not encrypted in MVP; they are numeric embeddings (~2 KB), not reversible to speech in practice, but still biometric data. Optional HMAC/device binding or encryption can be added.
+### 8.4 Spoofing/limitations
+- Replay/cloned voice can pass; enrollment prompt reduces trivial replay; future random challenge (TinyASR word match) / anti-spoofing model. Twins/illness/whisper/distance false rejects; fail-open/threshold/re-enroll mitigate. Templates unencrypted in MVP.
 
 ---
 
-## 9. Privacy, security, compliance
+## 9. Archive push-back to TF card — research
 
-- All audio/templates stay on the home LAN; no cloud calls; model runs locally.
-- Never log embeddings, reference audio paths with voice data, or tokens; log only ids/scores/decisions (config flag `log_scores`, default info-level score optional).
-- Store only derived templates long-term where possible; reference WAVs live in per-device folders and are user-deletable via UI. Enrollment WAVs on TF are staging artifacts; user can remove them.
-- Template integrity: SHA-256 checksum over model id + dim + vector bytes + metadata; hub validates received key (finite floats, dim=512, L2 norm ≈1, checksum, model id match). Reject invalid key gracefully (fail-open + UI "key invalid").
-- Device binding: voiceprint id can include device_id in metadata; optional future binding prevents copying a key between pucks (not required by user; copying between devices might be desirable for recovery).
-- Biometric regulation (GDPR special category / BIPA if ever shared): local-only processing, explicit enrollment action, delete option; no compliance burden for home MVP but document it.
+### 9.1 Requirements
+- All finalized prompts archived on TF card in FLAC lossless, same quality as WAV (FLAC = bit-exact; no lossy codec anywhere).
+- Mirrors Mac archive: `/voiceinput/archive/YYYY-MM-DD/HHMMSS_<prompt_id>.flac` + daily `/voiceinput/archive/YYYY-MM-DD/transcriptions.txt` (`[YYYY-MM-DD HH:MM:SS] текст` paragraphs, failed/no-speech marker consistent with Mac format).
+- Reference recordings: `/voiceinput/biometric/ref/<voiceprint_id>/enroll.flac` (+ `enroll.json`).
+- Works with card absent/full/removed; idempotent; no interference with dictation even if user immediately presses button for next prompt.
+
+### 9.2 Why push-back is viable and preferred
+- Puck does no FLAC encoding/decoding; it just writes received bytes with 4–16 KB chunks to FatFS; CPU cost minimal; no big PSRAM buffer needed.
+- Server already encodes FLAC archive for Mac; delivering the same file reuses it (SHA-256, size, Range/ETag endpoints exist in server HTTP API: `/api/v1/prompts/{id}/audio` supports Range/ETag).
+- Card size: stereo 16 kHz FLAC speech ~30–35 KB/s → 60 s ≈ 2 MB, 5 min ≈ 9–10 MB; 32 GB card ≈ 100–150 h of prompts. (WAV would be 64 KB/s: 60 s 3.84 MB, 5 min 19.2 MB; quality identical, FLAC chosen for space.)
+- Live write WAV variant: 64 KB/s constant FatFS writes on puck; requires 1–2 s PSRAM ring (64–128 KB) and storage task; robust offline, but adds live concurrency; kept as fallback Strategy.
+
+### 9.3 Delivery protocol and concurrency with immediate next prompt
+- Hub queue per puck target: `puck_deliveries` (DB): `prompt_id`, `asset="archive"|"ref"`, `sha256`, `bytes`, `local_date`, `filename`, `text_entry`, `state= pending|delivered|failed`, attempts. Created when prompt finalized/archive ready (including Mac/Windows mic prompts; ref files at enrollment).
+- Notification over WS: `archive.available {prompt_id, asset, format:"flac", size_bytes, sha256, ...}`; download via HTTP `GET /api/v1/prompts/{id}/audio` (Bearer `puck_token`, Range resume, ETag/sha), or dedicated small server→puck stream. Text line provided with notification/payload (`archive.text {prompt_id, entry}`) or included in fetch endpoint; puck writes daily `transcriptions.txt` atomically and tracks synced state.
+- Puck storage task (low priority, core 1): downloads chunked to `*.part` on TF, incremental SHA-256 (mbedTLS), fsync, rename to final path, update `/voiceinput/.sync.json` ledger (`prompt_id`→sha/date/text_synced), send `archive.ack {prompt_id, asset, sha256, status:"stored"|"error", error?}`; hub marks delivered. Idempotent: if ledger says stored and file exists/sha matches, skip; if mismatch, re-download.
+- Immediate next prompt scenario: after stop, puck can start new prompt while hub finalizes previous (hub supports 1 active + ≤2 background finalizations). Archive download runs in background task; audio uplink frames have priority in net task/Wi-Fi; download throttled or paused during active recording (`pause_archive_download_during_prompt=true`, resume via Range). Since audio is 64 KB/s and FLAC downloads are MBs, even concurrent transfer is minor on LAN; pause policy makes it deterministic. New finalization simply appends another queue item; no shared mutable audio buffer on puck.
+- Disconnect/sleep mid-download: partial `.part` + Range resume on next connect; hub queue retains until ack; wake/reconnect triggers pending list (`archive.pending` request/response or hello capability sync); retention must not delete server audio before puck ack (or configurable grace).
+- Card absent/full/write error: puck does not ack `stored`; sends error; hub retries on next card present/connect; no dictation impact; optional screen notice "Карта заполнена/нет карты" (TODO UI). Temp file cleaned on error.
+- Text consistency: daily `transcriptions.txt` lines appended when archive delivered (or text synced separately via finalize); ledger prevents duplicates when both finalize text and queue delivery exist. If Mac/Windows prompt delivered to puck card, timestamp/date from prompt `started_at_ms` local timezone same as Mac archive layout; text line same format.
+- Reference delivery: same queue asset `ref`, path `/voiceinput/biometric/ref/<voiceprint_id>/enroll.flac`, metadata JSON; independent of key storage (key already internal).
+- Wire traffic estimate: 60 s prompt archive ~2 MB; at typical LAN Wi-Fi 2.4 GHz effective 2–5 MB/s → <1 s; 5-min prompt ~10 MB → 2–5 s background, less than uplink capacity impact if throttled.
+- Disk wear/robustness: FAT32; temp+rename; fsync; unmount safe before removal screen; if card removed during write, retry next time; card filesystem errors reported.
+
+### 9.4 FLAC lossless clarification
+FLAC is lossless compression: decoded PCM is bit-exact identical to source; no quality loss vs WAV. On puck no decoding needed for storage. On Mac playback/processing decodes losslessly. Therefore chosen format satisfies "maximally good, uncompressed-quality audio".
 
 ---
 
-## 10. Risks and unknowns
+## 10. Puck compute budget, rendering, teleprompter & concurrency research
 
-| Risk | Severity | Mitigation / validation |
+Desk research based on local Waveshare BSP/examples (`device_s3_samples/.../01_lvgl_demo`, `02_sd_card`, PINMAP Rev1.1) and ESP32-S3 specs; **on-device measurements are mandatory in P0/P1** because board firmware is not yet built.
+
+### 10.1 Hardware/BSP facts
+- ESP32-S3R8: dual-core Xtensa LX7 up to 240 MHz (sdkconfig `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240`), 8 MB octal PSRAM at 80 MHz (`CONFIG_SPIRAM_MODE_OCT`, `SPEED_80M`), 16 MB flash QIO, FreeRTOS, PSRAM stacks allowed.
+- Display: ST77916 360×360 RGB565, 4-wire QSPI; BSP `CONFIG_BSP_LCD_SPI_CLOCK_HZ` default **80 MHz** (range 10–80 MHz); LVGL **9.5.0** + `esp_lvgl_adapter 0.3.2`; default two draw buffers of 16 lines (`BSP_LCD_BUFFER_HEIGHT=16`) in internal RAM = 360×16×2 B ×2 ≈ 23 KB (PSRAM buffers optional but internal avoids PSRAM→DMA bounce); dirty-area rendering supported by LVGL/adapter.
+- Audio: ES7210 stereo 16 kHz PCM16 (64 KB/s), I2S DMA 6×240 frames (15 ms) + FrameAssembler 320 samples (20 ms); MIC3 reference for future AEC; PA off during recording.
+- TF: SDMMC 4-bit (GPIO 15/14/16/17/12/13), FAT32 `/sdcard`, BSP lease/mount/unmount helpers; `02_sd_card` example demonstrates mount/write/read/unmount.
+- Touch CST816S I2C; IMU QMI8658A; fuel gauge BQ27220; RTC PCF85063; buttons BOOT GPIO0; Wi-Fi 2.4 GHz + BLE 5.0.
+
+### 10.2 Frame/render budget (estimates)
+- Full frame 360×360 RGB565 = 129,600 px = 259.2 KB. 30 fps = 3.9 Mpx/s (~7.8 MB/s raw); 60 fps = 7.8 Mpx/s (~15.6 MB/s raw).
+- QSPI 4-bit @80 MHz raw wire rate = 40 MB/s theoretical; command/address overhead and panel protocol reduce effective throughput; full-frame practical ceiling is tens of fps (optimistic ~50–90 fps raw theoretical, real-world lower). Dirty rectangles (word highlights, arcs, icons, small animations) transmit/send only changed strips, so partial animations at 60 fps are feasible.
+- LVGL software rendering on 240 MHz dual-core: simple vector-ish animations (arcs, circles, opacity, small labels) with dirty areas are cheap; full-screen gradients/blur/large masked images are expensive. Recommendation:
+  - Target **30 fps as the guaranteed smooth baseline for all animations**; **60 fps for light micro-animations** (pulse, rotating arc, small dot/particles) with small dirty regions.
+  - Round UI: use LVGL arc/canvas/labels with partial invalidation; avoid full-screen redraws; pre-render static backgrounds; Cyrillic font subset for teleprompter (memory cost); avoid heavy blur/transparency over full screen.
+  - Teleprompter: render sentence as word labels/objects (or styled spans) in a flex layout inside the circular safe area; highlight per-word style changes (only word bounds invalidated); scroll/advance sentence with a short transition animation (~200–300 ms), updates at 2–10 Hz; not a full-screen animation each event.
+  - Animations for states: owner = green ring/arc animation; foreign = red cross overlay + red pulse (still animating); silence = neutral/idle; enrollment = progress ring/word highlights. Typical FPS counter from `esp_lvgl_adapter`/LVGL stats to log in diagnostics.
+
+### 10.3 Task/core allocation (proposal, tune by measurement)
+| Core | Tasks | Notes |
 |---|---|---|
-| Threshold mismatch/real-world accuracy (Russian speech, puck MEMS noise, distance) | Medium–high | Calibrate on owner/impostor recordings per device (B6); multi-window hysteresis; per-device templates; allow threshold tuning |
-| Preprocessing parity (fbank/CMVN/ONNX) in Rust vs Python | Medium | Golden test vectors: Python reference embedding vs Rust within tolerance; pin model revision/SHA-256 |
-| Mic/domain mismatch (enroll on one device, verify on another) | Medium | Per-device templates; same BF pipeline for puck enrollment; optional cross-device templates later |
-| Replay/cloned voice spoofing | Medium (security expectation) | Document MVP limitation; optional random challenge/TinyASR word match later |
-| Short prompts / silence-trimmed windows | Medium | Min speech threshold; final-gate only for short prompts; config policy |
-| False rejection locks user out | Medium | Fail-open default; HUD/unlock message; easy disable/re-enroll; "unlocked" indicator |
-| TF card UX (FAT mount, removal during write, card lost) | Low–medium | Safe unmount prompt, atomic tmp+rename, fsync, retry; TF is staging only, key in internal flash; card not required after import |
-| USB-C stick expectation vs TF slot hardware | Low–medium | Confirm with user; TF recommended; USB OTG host is a separate hardware/software project |
-| Puck firmware not yet implemented | Medium (schedule) | Biometric is an add-on to planned firmware P0–P4; design now so storage/UI/WS hooks are included from the start |
-| ONNX Runtime `ort` integration/build size on macOS | Low | Measure in B2; fallback to Python sidecar or MLX port if `ort` linking is problematic |
-| Privacy of stored biometric template | Low | Document; checksum; optional encryption later |
-| License/attribution | Low | CAM++ Apache-2.0 (WeSpeaker); record model revision/SHA in manifest and NOTICE |
+| Core 0 | Wi-Fi/LWIP/WS net task, LVGL/UI task, touch/button/IMU/power monitor/CLI | Wi-Fi stack and LVGL compete; keep UI rendering light/dirty-area; network frames from audio task via priority queue |
+| Core 1 | Audio capture (I2S DMA + frame assembly, prio high), archive sync/storage task (download HTTP + FatFS write, low prio), enrollment/local recording if needed | Audio never blocked by SD writes; storage task yields; download chunk 4–16 KB |
+- RAM/PSRAM: existing budget LVGL buffers internal ~23 KB; PSRAM ~5 MB used (LVGL images/fonts ~0.5–1 MB, 60 s unsent network buffer 3.84 MB, pre-roll 128 KB, stacks) leaving ~2.5 MB; push-back download needs only small buffers (4–16 KB + HTTP client); teleprompter words objects ~tens of KB; no big new PSRAM allocations. Key storage 3 KB LittleFS ~64–256 KB partition.
+- Wi-Fi/TCP load: audio uplink ~50 frames/s ×~1.3–1.5 KB ≈ 65–80 KB/s payload (~0.6–1 Mbit/s with overhead); archive download throttled/paused during recording; teleprompter/preview JSON tiny (a few KB/s). BLE only control (not in MVP).
+- CPU budget estimate (rough): audio DMA/frame copy few %; Wi-Fi/TCP/WS ~10–20%; LVGL animated UI ~15–40% of one core depending dirty area; push-back HTTP+SD write ~5–10% while downloading; JSON/protocol/alignment UI updates small. Dual-core headroom plausible for 30 fps target; 60 fps full-screen heavy animation + concurrent tasks may saturate; verify with stress benchmark.
+- Stress benchmark (P0/P1): simultaneous (a) continuous audio streaming at 20 ms frames, (b) continuous complex LVGL animation + teleprompter word highlight updates, (c) archive download to SD in background, (d) touch/Wi-Fi events; measure LVGL frame times/fps, dropped audio frames, SD throughput/latency, RSS/heap, Wi-Fi retries, power draw. Acceptance: no dropped audio frames, UI ≥30 fps target (≥25 min) for standard animations; identify headroom for 60 fps micro-animations. If insufficient: lighter animations, pause download during prompt, lower UI update cadence, or live-WAV fallback (store plan Strategy).
+
+### 10.4 On-device neural matching (not MVP)
+- Possible with ESP-DL/TFLM small MFCC+TDNN/CNN (~100–500 KB int8, ~20–80 ms per window, ~1–3 mA), but accuracy unvalidated and hub always available. Defer.
 
 ---
 
-## 11. Sources
+## 11. Privacy, security, compliance
 
-- WeSpeaker CAM++ ONNX model: https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus (`voxceleb_CAM++.onnx` 29,292,449 B, Apache-2.0); WeSpeaker repo/toolkit: https://github.com/wenet-e2e/wespeaker (Apache-2.0)
-- CAM++ paper: "CAM++: A Fast and Efficient Network for Speaker Verification Using Context-Aware Masking", arXiv:2303.00332
-- SpeechBrain ECAPA-TDNN: https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb (Apache-2.0; VoxCeleb1-test cleaned EER 0.80% reported on model card)
-- FunASR / 3D-Speaker CAM++ 192-d: https://huggingface.co/funasr/campplus (Apache-2.0, zh/en)
+- All audio/templates stay on home LAN; local model; no cloud.
+- Never log embeddings/raw vectors/tokens; log ids/scores/decisions only.
+- Store derived templates long-term; reference audio in per-device folders/TF card (user-deletable). Enrollment reference kept on TF for re-fingerprinting as requested.
+- Key integrity: SHA-256 checksum over model id/dim/preprocessing/vector bytes/metadata; hub validates received key (finite floats, dim=512, L2 norm≈1, model match, checksum); invalid → fail-open + log.
+- Template is biometric data but not reversible to speech practically; unencrypted at rest in MVP; optional encryption/device binding later.
+- Threat model: local household; replay/cloning passes (documented limitation); no anti-spoofing MVP.
+- GDPR/BIPA: local-only, explicit enrollment, delete option (Mac tab + later puck settings); no cloud compliance burden; document.
+
+---
+
+## 12. Risks and unknowns
+
+| Risk | Severity | Mitigation/validation |
+|---|---|---|
+| Threshold calibration on real Russian speech/puck mic/noise | Medium–high | Calibrate owner/impostor/noise per device (B6); hysteresis, window voting, per-device templates, configurable thresholds |
+| Teleprompter alignment robustness (ASR errors, pacing, misreads) | Medium | Fuzzy monotonic matching, tolerance, manual finish fallback; highlight is UX not correctness |
+| Puck FPS/CPU under concurrent audio+Wi-Fi+SD download+animations | Medium | Dirty-area LVGL, 30 fps baseline, stress benchmark P0/P1, pause download during prompt, lighter animation/fallback |
+| Push-back sync edge cases (immediate next prompt, sleep, card removal/full, duplicates) | Medium | Queue DB, ledger, sha/ack, Range resume, separate low-prio task, tests; audio uplink priority |
+| Rust/Python preprocessing parity (fbank+CMVN+ORT) | Medium | Reference vectors parity tests; pin model SHA |
+| Mic/domain mismatch | Medium | Per-device templates; same BF pipeline enrollment/verify |
+| Word filtering at segment boundaries (mixed speech) | Medium | Window/hop overlap, conservative gate, withheld tail, tests with mixed-speaker fixture |
+| Replay/voice cloning spoofing | Medium | Documented MVP limitation; later challenge/anti-spoofing |
+| Fail-open expectation vs key corruption | Low | Explicit validation + logs; fail-open without permanent UI clutter |
+| Firmware base not yet built | Medium (schedule) | Biometric hooks designed into planned P0–P4 firmware work; host tests + on-device checklist |
+| `ort` linking/size on macOS | Low | Measure B2; fallback Python sidecar/MLX port |
+
+---
+
+## 13. Sources
+
+- WeSpeaker CAM++ ONNX: https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus (`voxceleb_CAM++.onnx` 29,292,449 B, Apache-2.0); WeSpeaker toolkit: https://github.com/wenet-e2e/wespeaker (Apache-2.0)
+- CAM++ paper: arXiv:2303.00332 "CAM++: A Fast and Efficient Network for Speaker Verification Using Context-Aware Masking"
+- SpeechBrain ECAPA-TDNN: https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb (Apache-2.0; reported VoxCeleb1-test cleaned EER 0.80%)
+- FunASR / 3D-Speaker CAM++ 192-d: https://huggingface.co/funasr/campplus (Apache-2.0)
 - MLX CAM++ multilingual port: https://huggingface.co/mlx-community/campplus_multilingual_16k_advanced
-- pyannote WeSpeaker ResNet34-LM: https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM (CC-BY-4.0 wrapper)
+- pyannote WeSpeaker ResNet34-LM: https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-lm (CC-BY-4.0 wrapper)
 - NVIDIA TitaNet: https://huggingface.co/nvidia/speakerverification_en_titanet_large (CC-BY-4.0)
-- Rust crates: `ort` (ONNX Runtime bindings, 2.0.0-rc series on crates.io), `kaldi-fbank` (pure-Rust Kaldi-compatible online FBank)
-- Local benchmark: temp venv `onnxruntime 1.32.0`, `kaldi-native-fbank`, `soundfile`, `onnx`; audio: SpeechBrain `example1.wav` / `example2.flac`; measured 2026-01-01 on this MacBook Pro M1 Pro (numbers in §4; scripts were temporary, not committed)
-- Puck hardware/docs in repo: `device_s3/firmware/docs/PINMAP.md`, `device_s3/datasheets/ESP32-S3-Touch-LCD-1.85B_Rev1.1.pdf` (USB D_N/D_P → GPIO19/20, TF SDMMC 4-bit GPIO15/14/16/17/12/13), `знания/шайба.md`, `план работы/device_s3/PLAN.md`
-- Architecture/protocol context: `знания/обзор_проекта.md`, `знания/протокол.md`, `знания/сервер.md`, `знания/mac-клиент.md`, `план работы/protocol/03-ws-messages.md`, `план работы/mac-client/01-app-ui-dock-tray.md`
+- Rust crates: `ort` (ONNX Runtime bindings, 2.0.0-rc series), `kaldi-fbank` (pure-Rust Kaldi-compatible online FBank)
+- Local benchmark: temp venv `onnxruntime 1.32.0`, `kaldi-native-fbank`, `soundfile`, `onnx`; audio SpeechBrain `example1.wav`/`example2.flac`; measured 2026-01-01 on this MacBook Pro M1 Pro (scripts temporary, not committed)
+- Puck hardware/BSP in repo: `device_s3/firmware/docs/PINMAP.md`, `device_s3/datasheets/ESP32-S3-Touch-LCD-1.85B_Rev1.1.pdf`, `device_s3/АНАЛИЗ_ПРИМЕРОВ.md`, `знания/шайба.md`, `план работы/device_s3/PLAN.md`; local samples `device_s3_samples/ESP32-S3-Touch-LCD-1.85B/examples/esp-idf/{01_lvgl_demo,02_sd_card,06_mic_test}` (LVGL 9.5.0, esp_lvgl_adapter 0.3.2, QSPI 80 MHz, buffer height 16, PSRAM octal 80M, CPU 240 MHz, SDMMC 4-bit)
+- Architecture/protocol: `знания/обзор_проекта.md`, `знания/протокол.md`, `знания/сервер.md`, `знания/mac-клиент.md`, `план работы/protocol/03-ws-messages.md`, `план работы/mac-client/01-app-ui-dock-tray.md`
