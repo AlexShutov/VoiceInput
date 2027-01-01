@@ -88,7 +88,7 @@ struct LivePreviewState {
     prompt_id: Option<String>,
     inserted: String,
     submitted: bool,
-    sent_chars: usize,
+    sent_text: String,
     last_target: String,
 }
 
@@ -102,13 +102,12 @@ impl LivePreviewState {
             return None;
         }
         let prompt_id = self.prompt_id.clone();
-        let consumed = if self.last_target.is_empty() {
-            self.inserted.chars().count()
-        } else {
-            self.last_target.chars().count()
-        };
         self.submitted = true;
-        self.sent_chars = self.sent_chars.max(consumed);
+        self.sent_text = if self.last_target.is_empty() {
+            self.inserted.clone()
+        } else {
+            self.last_target.clone()
+        };
         self.inserted.clear();
         prompt_id
     }
@@ -117,25 +116,88 @@ impl LivePreviewState {
         if !self.submitted {
             return target.to_string();
         }
-        trim_continuation(skip_leading_chars(target, self.sent_chars)).to_string()
+        let boundary = sent_boundary_byte_index(&self.sent_text, target);
+        trim_continuation(&target[boundary..]).to_string()
     }
 
     fn reset(&mut self) {
         self.prompt_id = None;
         self.inserted.clear();
         self.submitted = false;
-        self.sent_chars = 0;
+        self.sent_text.clear();
         self.last_target.clear();
     }
 }
 
-fn skip_leading_chars(text: &str, count: usize) -> &str {
-    if count == 0 {
-        return text;
+fn normalized_words(text: &str) -> Vec<(String, usize, usize)> {
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut norm = String::new();
+    for (idx, ch) in text.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+            for lower in ch.to_lowercase() {
+                norm.push(lower);
+            }
+        } else if let Some(s) = start.take() {
+            out.push((std::mem::take(&mut norm), s, idx));
+        }
     }
-    match text.char_indices().nth(count) {
-        Some((idx, _)) => &text[idx..],
-        None => "",
+    if let Some(s) = start {
+        out.push((norm, s, text.len()));
+    }
+    out
+}
+
+/// Byte index in `target` where the text already sent by Enter ends. Exact prefix
+/// match is the fast path; otherwise word-level edit alignment tolerates ASR
+/// revisions inside the sent part (inserted/replaced words or punctuation), so the
+/// revised final transcript does not leave a garbled suffix in the input field.
+fn sent_boundary_byte_index(sent: &str, target: &str) -> usize {
+    if sent.is_empty() {
+        return 0;
+    }
+    if target.starts_with(sent) {
+        return sent.len();
+    }
+    if sent.starts_with(target) {
+        return target.len();
+    }
+    let a = normalized_words(sent);
+    let b = normalized_words(target);
+    if a.is_empty() || b.is_empty() {
+        return target.len();
+    }
+    let n = a.len();
+    let m = b.len();
+    let mut prev: Vec<u32> = (0..=m as u32).collect();
+    let mut cur = vec![0u32; m + 1];
+    for i in 1..=n {
+        cur[0] = i as u32;
+        for j in 1..=m {
+            let sub = prev[j - 1] + u32::from(a[i - 1].0 != b[j - 1].0);
+            let del = prev[j] + 1;
+            let ins = cur[j - 1] + 1;
+            cur[j] = sub.min(del).min(ins);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let mut best_j = 0usize;
+    let mut best_cost = u32::MAX;
+    for (j, &cost) in prev.iter().enumerate() {
+        if cost <= best_cost {
+            best_cost = cost;
+            best_j = j;
+        }
+    }
+    if best_j == 0 {
+        0
+    } else if best_j >= m {
+        target.len()
+    } else {
+        b[best_j - 1].2
     }
 }
 
@@ -1651,7 +1713,7 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
             let old = std::mem::take(&mut g.inserted);
             g.prompt_id = Some(payload.prompt_id.clone());
             g.submitted = false;
-            g.sent_chars = 0;
+            g.sent_text.clear();
             g.last_target = target.clone();
             live_preview_delta(&old, &target)
         } else {
@@ -1753,8 +1815,9 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_submitted_for(&payload.prompt_id) {
             let delete = g.inserted.chars().count();
-            let suffix =
-                trim_continuation(skip_leading_chars(&payload.text, g.sent_chars)).to_string();
+            let final_trimmed = payload.text.trim();
+            let boundary = sent_boundary_byte_index(&g.sent_text, final_trimmed);
+            let suffix = trim_continuation(&final_trimmed[boundary..]).to_string();
             g.reset();
             Some((delete, suffix))
         } else {
@@ -2281,12 +2344,12 @@ mod focus_tests {
     }
 
     #[test]
-    fn submitted_preview_continues_after_enter_and_strips_sent_prefix() {
+    fn submitted_preview_continues_after_enter_and_tolerates_asr_revisions() {
         let mut s = LivePreviewState {
             prompt_id: Some("p1".into()),
             inserted: "Первое сообщение".into(),
             submitted: false,
-            sent_chars: 0,
+            sent_text: String::new(),
             last_target: "Первое сообщение".into(),
         };
         assert_eq!(s.mark_submitted().as_deref(), Some("p1"));
@@ -2298,9 +2361,11 @@ mod focus_tests {
             s.effective_preview_text("Первое сообщение, второе"),
             "второе"
         );
+        // финальный ASR вставил слово внутри уже отправленной части — продолжения нет
+        assert_eq!(s.effective_preview_text("Первое изменённое сообщение"), "");
         assert_eq!(
-            trim_continuation(skip_leading_chars("Первое сообщение. Дальше", 16)),
-            "Дальше"
+            s.effective_preview_text("Первое изменённое сообщение. Второе"),
+            "Второе"
         );
         // повторное нажатие без нового текста ничего не меняет
         assert_eq!(s.mark_submitted(), None);
@@ -2320,6 +2385,19 @@ mod focus_tests {
         s.inserted = "y".into();
         assert!(!s.is_submitted_for("p2"));
         assert_eq!(s.effective_preview_text("y"), "y");
+    }
+
+    #[test]
+    fn sent_boundary_tolerates_mid_sentence_insert_and_keeps_real_continuation() {
+        let sent = "Только что был баг, и я удивляюсь, как вообще могло получиться.";
+        let revised = "Только что был баг, и я удивляюсь, как так вообще могло получиться.";
+        assert_eq!(sent_boundary_byte_index(sent, revised), revised.len());
+        let continued =
+            "Только что был баг, и я удивляюсь, как так вообще могло получиться. Дальше текст";
+        assert_eq!(
+            trim_continuation(&continued[sent_boundary_byte_index(sent, continued)..]),
+            "Дальше текст"
+        );
     }
 
     #[test]
