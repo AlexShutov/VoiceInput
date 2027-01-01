@@ -434,6 +434,98 @@ pub fn commands_script() -> MockScript {
     }
 }
 
+pub fn commands_auto_enter_script() -> MockScript {
+    use voice_input_server::asr::mock::{MockStreamEvent, MockWord};
+    let mw = |t: &str, s: f32, e: f32| MockWord {
+        text: t.to_string(),
+        start_s: s,
+        end_s: e,
+    };
+    MockScript {
+        stream_events: vec![
+            MockStreamEvent {
+                at_sample: 16_000,
+                event: "commit".into(),
+                words: vec![mw("начало", 0.3, 0.7), mw("промпта", 0.75, 0.8)],
+                ..Default::default()
+            },
+            MockStreamEvent {
+                at_sample: 16_000 * 4,
+                event: "commit".into(),
+                words: vec![mw("открой", 1.8, 2.4), mw("файл", 2.5, 3.2)],
+                ..Default::default()
+            },
+            MockStreamEvent {
+                at_sample: 16_000 * 6,
+                event: "commit".into(),
+                words: vec![
+                    mw("конец", 4.6, 5.1),
+                    mw("промпта", 5.2, 5.8),
+                    mw("и", 5.85, 5.95),
+                    mw("ввод", 5.96, 6.2),
+                ],
+                ..Default::default()
+            },
+        ],
+        final_text: "Открой файл".into(),
+        final_words: vec![mw("Открой", 0.5, 1.2), mw("файл", 1.3, 2.0)],
+        fail_final: false,
+        fail_stream: false,
+        final_delay_ms: 0,
+    }
+}
+
+pub fn commands_auto_enter_grace_script() -> MockScript {
+    use voice_input_server::asr::mock::{MockStreamEvent, MockWord};
+    let mw = |t: &str, s: f32, e: f32| MockWord {
+        text: t.to_string(),
+        start_s: s,
+        end_s: e,
+    };
+    MockScript {
+        stream_events: vec![
+            MockStreamEvent {
+                at_sample: 16_000,
+                event: "commit".into(),
+                words: vec![mw("начало", 0.3, 0.7), mw("промпта", 0.75, 0.8)],
+                ..Default::default()
+            },
+            MockStreamEvent {
+                at_sample: 16_000 * 4,
+                event: "commit".into(),
+                words: vec![mw("открой", 1.8, 2.4), mw("файл", 2.5, 3.2)],
+                ..Default::default()
+            },
+            MockStreamEvent {
+                at_sample: 16_000 * 6,
+                event: "commit".into(),
+                words: vec![mw("конец", 4.6, 5.1), mw("промпта", 5.2, 5.8)],
+                ..Default::default()
+            },
+            MockStreamEvent {
+                at_sample: 16_000 * 6 + 3200,
+                event: "partial".into(),
+                open: vec![
+                    mw("начало", 0.3, 0.7),
+                    mw("промпта", 0.75, 0.8),
+                    mw("открой", 1.8, 2.4),
+                    mw("файл", 2.5, 3.2),
+                    mw("конец", 4.6, 5.1),
+                    mw("промпта", 5.2, 5.8),
+                    mw("и", 5.85, 5.95),
+                    mw("ввод", 5.96, 6.2),
+                ],
+                ..Default::default()
+            },
+        ],
+        final_text: "Открой файл".into(),
+        final_words: vec![mw("Открой", 0.5, 1.2), mw("файл", 1.3, 2.0)],
+        fail_final: false,
+        fail_stream: false,
+        final_delay_ms: 0,
+    }
+}
+
 pub fn text_only_script(final_text: &str) -> MockScript {
     use voice_input_server::asr::mock::MockWord;
     MockScript {
