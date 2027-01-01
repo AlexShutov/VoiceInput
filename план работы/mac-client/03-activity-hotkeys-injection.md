@@ -122,6 +122,13 @@ pub trait TextInjector: Send + Sync {
 ```
 Вставка выполняется в blocking-потоке (не в tokio-потоке UI/WS), чтобы задержка восстановления буфера (300 мс) и печать не блокировали обработку WS. Очередь вставок последовательная (не вставлять два текста одновременно).
 
+### 3.4 Live-preview, контроль фокуса, Enter после preview и auto-Enter (2027-01-01)
+
+- **Live-preview и фокус**: клиент запоминает `FocusSnapshot { pid, bundle_id }` на старте диктовки (хоткей в момент нажатия; commands — при `recording.started` промпта цели self; button-override — на нажатии). Перед каждым `preview`/финальным `text`/очисткой проверяется frontmost PID (`InjectionEnv::frontmost_pid`, `InjectOptions.expected_focus_pid`, `TextInjector::replace_live(..., expected_focus_pid)`); при переключении в другое приложение промпт отменяется (`cancel`), в чужое окно ничего не печатается (финал — clipboard-fallback `focus_lost`), `clear_live_preview` при смене фокуса не шлёт бэкспейсы в чужой процесс; проактивная проверка в housekeeping 100 мс; тост «Фокус сменился — диктовка отменена». Промпты с `targets_self=false` не контролируются.
+- **Enter во время preview (подавление дубля)**: глобальный event tap сообщает `HotkeyEvent::Submit` на Enter/Return (keycode 36/76 без Shift/Ctrl/Option/Cmd). Если в поле был вставлен непустой `preview` текущего промпта, клиент помечает его отправленным (`LivePreviewState.submitted`), очищает черновик и игнорирует дальнейшие preview; финальный `text` не вставляется повторно (поле уже содержит отправленный текст), серверу уходит `text.ack ok=true method="unicode_typing"` (лог `preview.submitted` / `text.delivered method=preview_submitted`).
+- **Голосовая команда «конец промпта и ввод» (`text.auto_enter=true`)**: сервер присылает `text.auto_enter=true` (см. `protocol/03` §2.6, серверный FSM команд), если промпт завершён фразой с суффиксом «и ввод»/«ввод». После успешной вставки финала клиент нажимает Return (keycode 36) через `TextInjector::press_enter(expected_focus_pid)` (только Accessibility разрешён, не Secure Input, frontmost PID совпадает с FocusSnapshot); лог `text.delivered … auto_enter=true pressed`, при неудаче — `text.auto_enter_failed` + тост «Текст вставлен, но Enter не нажат». Если пользователь сам нажал Enter во время preview (`submitted`) — финал не вставляется и дополнительный Enter не жмётся.
+- Контракт вставки дополнен: `InjectOptions.expected_focus_pid: Option<i32>`, `InjectOptions.auto_enter` не нужен (передаётся отдельно по `TextPayload`), `TextInjector::press_enter(expected_focus_pid) -> bool`, `InjectionEnv::frontmost_pid()/press_enter()`.
+
 ## 4. Разрешения macOS (TCC) и онбординг
 
 | Разрешение | Зачем | Проверка | Запрос/открытие настроек |
