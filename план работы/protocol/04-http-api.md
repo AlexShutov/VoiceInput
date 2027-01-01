@@ -26,7 +26,8 @@
 | PUT | `/api/v1/prompts/{prompt_id}/archive-audio` | client | загрузка исходного аудио хорошего качества (FLAC/WAV, lossless) |
 | GET | `/api/v1/search` | client / hermes | полнотекстовый поиск по транскриптам (FTS5) |
 | GET | `/api/v1/export.jsonl` | hermes | экспорт промптов+транскриптов построчно JSONL (инкрементально по `since_seq`) |
-| GET | `/api/v1/clients` | client / hermes | список известных клиентов и их статус |
+| GET | `/api/v1/clients` | client / hermes | список известных клиентов и их статус (тот же снимок используется для WS `devices.list` шайбы) |
+| GET | `/api/v1/devices` | client / hermes | алиас списка приёмников ввода (`clients` в формате `devices.list`: `client_id,name,os,zone,online`) |
 | GET | `/api/v1/pucks` | client / hermes | список шайб (зона, заряд, последний контакт) |
 | GET | `/api/v1/config/public` | client | публичная часть конфига (лимиты, разрешённые языки, версия протокола) |
 

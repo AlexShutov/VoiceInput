@@ -1,16 +1,18 @@
 # Сервер VoiceInput — обзор и архитектура
 
 > **Редакция 2027-01-01 (Voice Lock + AMOLED-1.75C):** вся биометрия — в сервере-хабе (модель CAM++/инференс, реестр шаблонов, состояния/политика замка, сегментный/командный гейты, пороги, сервис выравнивания телепромптера `enroll.*`, политика архива dual-storage `ArchiveStoragePolicy`/`ArchiveStorageStrategy`). Порядок разработки: сервер первым — **B1** контракты → **B2** ядро биометрии → **B3** рантайм-гейты + enrollment/телепромптер → **B4** dual archive/API; затем Mac (B5, Gate G-Mac, U1), шайба последней (B6), калибровка B7. Подробности — `Biometric log/02_plan.md`, `04_puck_variants_and_archive_strategy.md`; аудит — `05_audit_2027-01-01.md`.
+>
+> **Редакция 2027-01-01 (список приёмников для шайбы):** Hub ведёт реестр известных клиентов-приёмников и отдаёт шайбе снимок устройств (`hello_ok.devices` + broadcast `devices.list` при register/unregister/rename/zone/selection, throttle ≤2 Гц), хранит `pucks.selected_client_id`/`pin_on_return`, принимает выбор приёмника с шайбы `select_target explicit` (`manual_puck_receiver`; `zone.set` legacy). Контракт — `04-routing-clients.md` (раздел «Список приёмников» и §2–§7), `protocol/03` §1.3/§4.5; `GET /api/v1/devices`/`/api/v1/clients`.
 
 Компонент: `voice-input-server` — отдельная программа на MacBook (хаб). Запускается автоматически при входе в систему через LaunchAgent и работает всё время, пока MacBook включён (дома и в поездке). Отдельная от клиентских программ.
 
 ## 1. Ответственность сервера
 
-1. Принимать WS-соединения шайбы (`/ws/puck`) и клиентов (`/ws/client`), аутентифицировать, держать реестр источников/клиентов.
+1. Принимать WS-соединения шайбы (`/ws/puck`) и клиентов (`/ws/client`), аутентифицировать, держать реестр источников/клиентов и **список подключённых приёмников ввода** (для выбора на шайбе: `devices.list`/`hello_ok.devices`; online/offline, имена без токенов).
 2. Принимать аудио-потоки PCM16 16 кГц (моно от клиентов, stereo от шайбы), валидировать кадры, вести таймлайн по сэмплам.
 3. Выполнять распознавание TinyASR через локальный MLX-сервер `mlx-audio.server` на MacBook (Metal GPU): потоковые live-сессии для голосовых команд и PTT, полный второй проход по записи для финального качества (решение D17). CPU-библиотека TinyASR — эталон/резерв через тот же трейт.
 4. Детектировать голосовые команды «начало промпта» / «конец промпта» по partial/commit событиям с обрезкой аудио по word timestamps; поддерживать кнопочный/хоткейный режим без парсинга фраз.
-5. Управлять выбором цели (ручной pin с иконок/сектора шайбы; авто по активности ввода с гистерезисом) и выбором активного источника по правилам (шайба приоритетнее при совпадении зоны; иначе локальный микрофон цели). Цель фиксируется на старте записи; для записи от локального триггера (кнопка шайбы/хоткей) цель — сам триггер (one-shot: зона шайбы / клиент), без изменения pin/auto.
+5. Управлять выбором цели (ручной pin с иконок/клиента/кнопки приёмника шайбы; авто по активности ввода с гистерезисом) и выбором активного источника по правилам (шайба приоритетнее при совпадении зоны; иначе локальный микрофон цели). Цель фиксируется на старте записи; для записи от локального триггера (кнопка шайбы/хоткей) цель — сам триггер (one-shot: выбранный приёмник шайбы / зона / клиент), без изменения pin/auto; выбор приёмника шайбы (`selected_client_id`) хранится и восстанавливает pin при возврате клиента (см. `04-routing-clients.md`).
 6. Доставлять финальный текст выбранному клиенту, получать `text.ack`, хранить статус доставки.
 7. Архивировать каждый промпт без потерь: канонический FLAC/WAV (stereo 16 кГц от шайбы; исходное качество от клиентов через upload; fallback 16 кГц моно), транскрипт со словами, метаданные — в SQLite (WAL, FTS5) + файлы на диске.
 8. Отдавать HTTP API для клиентов, Hermes (инкрементальные промпты, поиск, аудио, экспорт) и статуса.
@@ -146,6 +148,8 @@ impl Hub {
     pub async fn register_client(&self, conn: ClientConnHandle, hello: ClientHello) -> Result<HelloOk>;
     pub async fn register_puck(&self, conn: PuckConnHandle, hello: PuckHello) -> Result<HelloOk>;
     pub async fn broadcast_state(&self, state: HubStateSnapshot);
+    pub fn devices_snapshot(&self, puck_device_id: &DeviceId) -> DevicesSnapshot; // приёмники: client_id,name,os,zone,online,selected
+    pub async fn broadcast_devices(&self); // devices.list шайбам (опц. клиентам), throttle <= 2 Гц
     pub async fn broadcast_target(&self, target: TargetRef);
     pub async fn broadcast_language(&self, language: Language);
     pub async fn send_to_client(&self, client_id: &ClientId, msg: ServerToClient) -> DeliveryResult;

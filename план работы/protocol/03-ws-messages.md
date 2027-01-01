@@ -3,6 +3,8 @@
 > **Редакция 2027-01-01 (Voice Lock + вторая шайба AMOLED-1.75C):** добавлен второй вариант шайбы (AMOLED 466×466 CO5300, CST9217, AXP2101, QMI8658C, 32 МБ Flash, **без TF-слота**) — другая ревизия платы, не только экран. Прошивка: один репозиторий, общие `board_api`/`app_core`/`ui_common` + две flavor-папки `flavors/lcd_1_85b/` и `flavors/amoled_1_75c/` (пины, драйверы, стратегии архива `TfCardArchiveStorage`/`NoTfArchiveStorage`), сборка `BOARD_FLAVOR`. Архив теперь **две стратегии**: по умолчанию весь архив хранит Mac (`mac_local`, как без шайбы; подключение шайбы не копирует архив); для LCD-1.85B с готовой TF-картой и включённым в настройках шайбы «Хранить архив на шайбе» — режим `puck_card` (push-back); поле capability `archive_storage{hardware,supported,enabled,...}` в hello/status + сообщения `archive.storage.status/set`; AMOLED всегда Mac, строка настроек недоступна. Биометрия: per-device ключи (перенос Mac→шайба удалён), ключ в NVS `biometric.key`, замок сразу enforcing после привязки (advisory — только опциональная диагностика), per-device удаление/отключение (на шайбе голосом по телепромптеру), приоритет кнопки на USB. Полный дизайн, матрица состояний и **аудит конфликтов по файлам** — `Biometric log/04_puck_variants_and_archive_strategy.md`, консолидированный план — `Biometric log/02_plan.md`, README/решения — `Biometric log/README.md`. Пункты ниже с LCD-специфичными пинами/чипами/BSP и безусловным TF-архивом относятся к первой плате и подлежат flavor-параметризации в B1/P0.
 
 
+> **Редакция 2027-01-01 (выбор приёмника с шайбы):** сервер отдаёт шайбе список известных приёмников (`hello_ok.devices` и broadcast `devices.list` с полями `client_id,name,os,zone,online,selected`) и принимает от шайбы `select_target {mode:"explicit",target_client_id,source:"puck_touch"}`; новый `TargetRef.reason` — `manual_puck_receiver`; шайба хранит `selected_client_id` в NVS. `zone.set` остаётся legacy-совместимым (UI шайбы перешёл на кольцо приёмников). Подробно — §1.3, §3.2, §4.1, §4.5.
+
 Все JSON-сообщения имеют общий конверт:
 
 ```json
@@ -32,7 +34,7 @@
   "zone": "mac" | "win | null",
   "source_kind": "puck" | "mac_mic" | "win_mic | null",
   "source_id": "puck-01 | client uuid | null",
-  "reason": "manual_self | manual_puck_zone | auto_activity | fallback_default | target_offline"
+  "reason": "manual_self | manual_explicit | manual_puck_zone | manual_puck_receiver | auto_activity | fallback_default | target_offline"
 }
 
 // SourceInfo
@@ -110,8 +112,8 @@
 ```
 - `self`: закрепить таргет ввода на этом клиенте (`mode:"pinned"` — техническое имя поля, `target = этот client_id`).
 - `auto`: снять закрепление таргета ввода, вернуть авто-выбор по активности. Закрепление также **автосбрасывается сервером при офлайне закреплённого клиента** (сервер возвращается к авто-выбору); TTL нет.
-- `explicit`: `{"mode":"explicit","target_client_id":"uuid"}` — выбрать другой клиент (для UI/отладки).
-Ответ сервера — `target` (broadcast всем клиентам и в `hello_ok` новым) и, при необходимости, `capture.start`/`capture.stop` источникам.
+- `explicit`: `{"mode":"explicit","target_client_id":"uuid"}` — выбрать другой клиент (для UI/отладки). С шайбы (`/ws/puck`) разрешён только `mode:"explicit"` (`target_client_id` обязателен; рекомендуется `source:"puck_touch"`); сервер валидирует известный `client_id` (ошибка `unknown_client`/`bad_message`), ставит закреплённый таргет с причиной `manual_puck_receiver`, сохраняет `pucks.selected_client_id` в реестре/БД, обновляет `puck.zone` по зоне выбранного клиента и рассылает `target`, `devices.list` (selected/online) и совместимый `zone.updated`. Если выбранный клиент офлайн — принимается (известный клиент), `target` с офлайн-статусом/предупреждением; при возврате клиента сервер восстанавливает закрепление на выбранный приёмник (см. server/04). `mode:"self"/"auto"` с шайбы → `error bad_message`.
+Ответ сервера — `target` (broadcast всем клиентам/шайбам и в `hello_ok` новым), при необходимости `capture.start`/`capture.stop` источникам.
 
 ### 1.4 `set_language`
 
@@ -411,6 +413,7 @@
 { "v": 1, "type": "zone.set", "payload": { "zone": "win", "source": "touch_sector" } }
 ```
 Сервер обновляет привязку шайбы к зоне и (по правилам роутинга) ставит таргет ввода/источник на клиент этой зоны (закреплённый таргет ввода — снимается только `select_target auto` или автосбросом при офлайне клиента; кнопка шайбы закрепление не ставит, §1.6a), шлёт `zone.updated` шайбе и `target` клиентам. Если клиент зоны офлайн — `zone.updated` с `target_online=false`, шайба показывает предупреждение.
+Legacy-путь: новый UI шайбы выбирает конкретный приёмник через `select_target explicit` (§1.3); сервер продолжает принимать `zone.set` от старых прошивок/CLI и трактует его как выбор онлайн-клиента этой зоны (приоритет последний активный), сохраняя прежнюю семантику pin `manual_puck_zone`.
 
 ### 3.3 `button` (кнопка шайбы)
 
@@ -508,7 +511,12 @@
       "screen_timeout_s": 15,
       "voice_listen_requires_usb": false // источник истины локальной политики — NVS шайбы; поля лишь подсказка
     },
-    "server_caps": { "stereo_mics": true }
+    "server_caps": { "stereo_mics": true },
+    "selected_client_id": "uuid-выбранного-приёмника | null", // сохранённый выбор шайбы (private для этого устройства)
+    "devices": [                       // список известных приёмников (см. §4.5; в hello_ok — начальный снимок)
+      { "client_id": "7c0a1f52-…", "name": "MacBook Pro Alex", "os": "macos", "zone": "mac", "online": true, "selected": true },
+      { "client_id": "b0c1…", "name": "Windows-PC", "os": "windows", "zone": "win", "online": false, "selected": false }
+    ]
   }
 }
 ```
@@ -547,6 +555,26 @@
 - `error`, `pong` — как у клиента; при `error.code="unexpected_message"` в ответ на resume шайба сбрасывает буфер и показывает тост «промпт не сохранён».
 - При graceful shutdown сервер финализирует активную запись (`recording.finalized` с `truncated:true, error.code:"server_shutdown"`), рассылает её и шлёт `capture.stop {reason:"server_shutdown"}`, затем закрывает WS с кодом **4413** `server_shutdown` (`01` §5); шайба переподключается с backoff (если бодрствует) или уходит в сон по политике.
 
+### 4.5 `devices.list` — список приёмников ввода для шайбы (и клиентов опционально)
+
+Сервер ведёт реестр подключённых/известных клиентов (приёмников ввода: MacBook, Windows ПК и др.) и присылает шайбе снимок списка при подключении (`hello_ok.devices`, §4.1) и при каждом изменении состава/имени/зоны/онлайна/выбора — broadcast `devices.list` (троттлинг ≤2 Гц, при burst — последний снимок):
+```json
+{
+  "v": 1, "type": "devices.list", "ts_ms": 1767225600300,
+  "payload": {
+    "revision": 12,
+    "selected_client_id": "7c0a1f52-…",   // сохранённый выбор этой шайбы (может быть null/offline)
+    "devices": [
+      { "client_id": "7c0a1f52-…", "name": "MacBook Pro Alex", "os": "macos", "zone": "mac", "online": true, "selected": true },
+      { "client_id": "b0c1d2e3-…", "name": "Windows-PC", "os": "windows", "zone": "win", "online": false, "selected": false }
+    ]
+  }
+}
+```
+- Список содержит известные клиенты-приёмники (из БД/реестра; онлайн-сначала или в порядке last_seen; offline тоже включаются для отображения статуса и выбора/ожидания), без токенов/приватных данных; `name` — из `hello.name`, при отсутствии — фолбэк `os`/короткий id; `selected` — true только у `selected_client_id` шайбы. Поля `os`: `macos|windows`; `zone`: `mac|win` (для справки/совместимости).
+- Содержимое меняется при: регистрации/отключении клиента (online), смене имени/зоны (новый `hello`), изменении выбора шайбы (`select_target explicit`/`zone.set`), возврате клиента; при отключении клиента уходит `online:false`. Шайба обновляет кольцо приёмников в `MainScreen` и сохраняет `selected_client_id` для UI; при выборе приёмника шайба шлёт `select_target explicit` (§1.3) и до подтверждения показывает оптимистичный pending (откат при ошибке).
+- Для клиентов `/ws/client` `devices.list` не обязателен (они получают `target` и статус); при отправке клиентам формат тот же (без `selected_client_id`/с `null`). `GET /api/v1/clients`/`/api/v1/devices` HTTP возвращает тот же список для панелей/диагностики.
+
 ---
 
 ## 5. Полный жизненный цикл записи (пример)
@@ -574,14 +602,15 @@
 | Сообщение | Обязательные поля payload | Отправитель |
 |---|---|---|
 | `hello` (client) | `client_id`, `name`, `os`, `zone`, `boot_id` | клиент |
-| `hello` (puck) | `device_id`, `fw_version`, `boot_id`, `zone`, `power_source`, `battery.percent` | шайба |
+| `hello` (puck) | `device_id`, `fw_version`, `boot_id`, `zone` (legacy/производная), опц. `selected_client_id`, `power_source`, `battery.percent` | шайба |
 | `activity` | `idle_ms` | клиент |
-| `select_target` | `mode` (`self`/`auto`/`explicit`; для explicit — `target_client_id`) | клиент |
+| `select_target` | `mode` (`self`/`auto`/`explicit`; для explicit — `target_client_id`) | клиент; шайба — только `explicit` (`target_client_id`, опц. `source:"puck_touch"`) |
+| `devices.list` | `devices[]` (`client_id`, `name`, `os`, `zone`, `online`, `selected`), `selected_client_id`, `revision` | сервер → шайба (опц. клиенты) |
 | `set_language` | `language` | клиент/шайба |
 | `preferences.set` | `voice_commands` (или `language`) | клиент/шайба |
 | `audio.begin` | `stream_id`, `activation`, `channels`, `sample_rate`, `frame_ms` | клиент/шайба |
 | `audio.end` | `stream_id`, `reason` | клиент/шайба |
-| `zone.set` | `zone` | шайба |
+| `zone.set` | `zone` | шайба (legacy; новый UI использует `select_target explicit`) |
 | `button` | `action` (`tap`/`down`/`up`; для `up` — `press_id`, `hold_ms`) | шайба (или клиент в активном commands-потоке) |
 | `text.ack` | `prompt_id`, `ok` | клиент |
 | `cancel` | `prompt_id` (опц.; по умолчанию — активный) | клиент (Esc/команда отмены); шайба — явная отмена (не долгое нажатие) |
