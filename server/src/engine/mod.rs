@@ -552,6 +552,7 @@ struct LiveState {
     live_words: Vec<TimedWord>,
     partial_words: Vec<TimedWord>,
     start_floor_idx: usize,
+    cmd_cursor_sample: u64,
     last_preview_clock_ms: u64,
 }
 
@@ -2154,6 +2155,7 @@ impl Engine {
                 live_words: Vec::new(),
                 partial_words: Vec::new(),
                 start_floor_idx: 0,
+                cmd_cursor_sample: 0,
                 last_preview_clock_ms: 0,
             });
         }
@@ -2357,6 +2359,7 @@ impl Engine {
                 })
                 .unwrap_or(0);
             if let Some(live) = s.live.as_mut() {
+                live.cmd_cursor_sample = live.cmd_cursor_sample.max(phrase.end_sample);
                 live.start_floor_idx = live.live_words.len();
                 live.partial_words.clear();
                 live.matcher.reset();
@@ -2484,6 +2487,7 @@ impl Engine {
             let (buf, actual, trunc) =
                 RecordingBuffer::from_ring(&s.ring, raw_start, capacity, s.stereo_channels);
             if let Some(live) = s.live.as_mut() {
+                Self::advance_live_cursor_past_words(live);
                 live.matcher.reset();
                 live.partial_words.clear();
             }
@@ -2745,6 +2749,7 @@ impl Engine {
             if let Some(s) = self.streams.get_mut(&rec.stream_canonical)
                 && let Some(live) = s.live.as_mut()
             {
+                Self::advance_live_cursor_past_words(live);
                 live.start_floor_idx = live.live_words.len();
                 live.matcher.reset();
                 live.partial_words.clear();
@@ -3673,6 +3678,34 @@ impl Engine {
         }
     }
 
+    fn live_command_slice(live: &LiveState) -> Vec<TimedWord> {
+        let cursor = live.cmd_cursor_sample;
+        let mut out: Vec<TimedWord> = live
+            .live_words
+            .iter()
+            .filter(|w| w.end_sample > cursor)
+            .cloned()
+            .collect();
+        out.extend(
+            live.partial_words
+                .iter()
+                .filter(|w| w.end_sample > cursor)
+                .cloned(),
+        );
+        out
+    }
+
+    fn advance_live_cursor_past_words(live: &mut LiveState) {
+        let max_end = live
+            .live_words
+            .iter()
+            .chain(live.partial_words.iter())
+            .map(|w| w.end_sample)
+            .max()
+            .unwrap_or(0);
+        live.cmd_cursor_sample = live.cmd_cursor_sample.max(max_end);
+    }
+
     fn process_asr_event(
         &mut self,
         canonical: &str,
@@ -3754,7 +3787,7 @@ impl Engine {
                         if let Some((
                             act_canon,
                             started_by,
-                            stop_from,
+                            _stop_from,
                             rec_start,
                             pid,
                             target,
@@ -3762,11 +3795,9 @@ impl Engine {
                         )) = &active_info
                         {
                             if act_canon == canonical && *started_by == StartedBy::Commands {
-                                // stop detection on partial words + committed since stop_from
-                                let mut slice: Vec<TimedWord> = Vec::new();
-                                let start_idx = (*stop_from).min(live.live_words.len());
-                                slice.extend_from_slice(&live.live_words[start_idx..]);
-                                slice.extend(live.partial_words.iter().cloned());
+                                // Detection uses a sample cursor, not indices: persistent live
+                                // partial snapshots are cumulative and keep old command words.
+                                let slice = Self::live_command_slice(live);
                                 if let Some(m) =
                                     live.matcher.detect(PhraseKind::Stop, &slice, false)
                                 {
@@ -3775,11 +3806,8 @@ impl Engine {
                             }
                             let _ = (rec_start, pid, target, lang);
                         } else {
-                            // start detection partial
-                            let mut slice: Vec<TimedWord> = Vec::new();
-                            let start_idx = live.start_floor_idx.min(live.live_words.len());
-                            slice.extend_from_slice(&live.live_words[start_idx..]);
-                            slice.extend(live.partial_words.iter().cloned());
+                            // start detection partial (cursor skips already consumed commands)
+                            let slice = Self::live_command_slice(live);
                             if let Some(m) = live.matcher.detect(PhraseKind::Start, &slice, false) {
                                 start_match = Some(m);
                             }
@@ -3794,18 +3822,25 @@ impl Engine {
                         live.last_preview_clock_ms = now_c;
                         let mut pwords: Vec<TimedWord> = Vec::new();
                         let mut commands_mode = false;
-                        if let Some((act_canon, started_by, _, _rec_start, _, _, _)) = &active_info
+                        if let Some((act_canon, started_by, _, rec_start, _, _, _)) = &active_info
                             && act_canon == canonical
                         {
                             commands_mode = *started_by == StartedBy::Commands;
-                            // Use committed words after the recording start floor plus the
-                            // complete current partial snapshot; command words are stripped
-                            // by token text, not by approximate proportional timestamps (those
-                            // shift as the utterance grows and previously cut previews to one
-                            // word).
-                            let start_idx = live.start_floor_idx.min(live.live_words.len());
-                            pwords.extend(live.live_words[start_idx..].iter().cloned());
-                            pwords.extend(live.partial_words.iter().cloned());
+                            // Use words after the recording start sample (not array indices):
+                            // cumulative live snapshots keep old command words and previous
+                            // dictations, which must not leak into the current preview.
+                            pwords.extend(
+                                live.live_words
+                                    .iter()
+                                    .filter(|w| w.end_sample > *rec_start)
+                                    .cloned(),
+                            );
+                            pwords.extend(
+                                live.partial_words
+                                    .iter()
+                                    .filter(|w| w.end_sample > *rec_start)
+                                    .cloned(),
+                            );
                         }
                         if !pwords.is_empty() {
                             let asr_words: Vec<crate::asr::Word> = pwords
@@ -3863,7 +3898,7 @@ impl Engine {
                         if let Some((
                             act_canon,
                             started_by,
-                            stop_from,
+                            _stop_from,
                             _rec_start,
                             _pid,
                             _target,
@@ -3871,17 +3906,15 @@ impl Engine {
                         )) = &active_info
                         {
                             if act_canon == canonical && *started_by == StartedBy::Commands {
-                                let start_idx = (*stop_from).min(live.live_words.len());
-                                let slice = &live.live_words[start_idx..];
-                                if let Some(m) = live.matcher.detect(PhraseKind::Stop, slice, true)
+                                let slice = Self::live_command_slice(live);
+                                if let Some(m) = live.matcher.detect(PhraseKind::Stop, &slice, true)
                                 {
                                     stop_match = Some(m);
                                 }
                             }
                         } else {
-                            let start_idx = live.start_floor_idx.min(live.live_words.len());
-                            let slice = &live.live_words[start_idx..];
-                            if let Some(m) = live.matcher.detect(PhraseKind::Start, slice, true) {
+                            let slice = Self::live_command_slice(live);
+                            if let Some(m) = live.matcher.detect(PhraseKind::Start, &slice, true) {
                                 start_match = Some(m);
                             }
                         }
@@ -3960,6 +3993,11 @@ impl Engine {
             }
             AsrAction::StartCommands { canonical, phrase } => {
                 let now_c = now_c.max(self.clock_ms());
+                if let Some(s) = self.streams.get_mut(&canonical)
+                    && let Some(live) = s.live.as_mut()
+                {
+                    live.cmd_cursor_sample = live.cmd_cursor_sample.max(phrase.end_sample);
+                }
                 if self.active_recording.is_none() {
                     let ok = self.start_recording_commands(&canonical, &phrase, now_c, now_w);
                     if !ok {
@@ -4003,6 +4041,7 @@ impl Engine {
                         if let Some(s) = self.streams.get_mut(&canonical)
                             && let Some(live) = s.live.as_mut()
                         {
+                            live.cmd_cursor_sample = live.cmd_cursor_sample.max(phrase.end_sample);
                             live.start_floor_idx = live.live_words.len();
                             live.matcher.reset();
                             live.partial_words.clear();
