@@ -228,6 +228,7 @@ impl AsrEngine for MlxAsrEngine {
             rx,
             fed_samples: 0,
             partial_text: String::new(),
+            partial_chars: 0,
             speech_onset: None,
             last_speech_sample: 0,
             prev_complete_fed: 0,
@@ -425,6 +426,43 @@ fn normalize_realtime_message(v: &Value) -> Option<MlxSinkMsg> {
     None
 }
 
+/// Map one character position of the cumulative partial transcript to an audio sample
+/// using sorted delta-arrival checkpoints (char count -> fed audio sample). Uses binary
+/// search: on a long-lived persistent session linear scanning made each partial update
+/// O(words * checkpoints) and saturated CPU during long dictations.
+fn map_partial_char(
+    pos: usize,
+    checkpoints: &[(usize, u64)],
+    onset: u64,
+    last_speech_sample: u64,
+    fed_samples: u64,
+) -> u64 {
+    // Streaming transducer tokens arrive with a ~0.6 s lookahead/lag relative to the audio
+    // that produced them; compensate so command spans/trimming align with speech.
+    const STREAM_LAG_SAMPLES: u64 = 9_600;
+    let tail = fed_samples
+        .max(onset)
+        .max(last_speech_sample.min(fed_samples));
+    let idx = checkpoints.partition_point(|&(cp_chars, _)| cp_chars < pos);
+    let mapped = match checkpoints.get(idx) {
+        Some(&(cp_chars, cp_sample)) => {
+            let (prev_chars, prev_sample) = if idx > 0 {
+                checkpoints[idx - 1]
+            } else {
+                (0, onset)
+            };
+            if cp_chars == prev_chars {
+                cp_sample
+            } else {
+                let frac = (pos.saturating_sub(prev_chars)) as f64 / (cp_chars - prev_chars) as f64;
+                (prev_sample as f64 + cp_sample.saturating_sub(prev_sample) as f64 * frac) as u64
+            }
+        }
+        None => tail,
+    };
+    mapped.saturating_sub(STREAM_LAG_SAMPLES).max(onset)
+}
+
 /// Map the current partial transcript into timed words using actual delta arrival
 /// checkpoints (char count -> fed audio sample), avoiding proportional rescaling over
 /// the whole growing utterance.
@@ -435,33 +473,10 @@ fn stream_words_from_text(
     last_speech_sample: u64,
     fed_samples: u64,
 ) -> Vec<Word> {
-    // Streaming transducer tokens arrive with a ~0.6 s lookahead/lag relative to the audio
-    // that produced them; compensate so command spans/trimming align with speech.
-    const STREAM_LAG_SAMPLES: u64 = 9_600;
     let onset = speech_onset.unwrap_or(0);
     let chars: Vec<char> = text.chars().collect();
     let map_char = |pos: usize| -> u64 {
-        let mut prev_chars = 0usize;
-        let mut prev_sample = onset;
-        let mut mapped = fed_samples
-            .max(prev_sample)
-            .max(last_speech_sample.min(fed_samples));
-        for &(cp_chars, cp_sample) in checkpoints {
-            if cp_chars >= pos {
-                mapped = if cp_chars == prev_chars {
-                    cp_sample
-                } else {
-                    let frac =
-                        (pos.saturating_sub(prev_chars)) as f64 / (cp_chars - prev_chars) as f64;
-                    (prev_sample as f64 + cp_sample.saturating_sub(prev_sample) as f64 * frac)
-                        as u64
-                };
-                break;
-            }
-            prev_chars = cp_chars;
-            prev_sample = cp_sample;
-        }
-        mapped.saturating_sub(STREAM_LAG_SAMPLES).max(onset)
+        map_partial_char(pos, checkpoints, onset, last_speech_sample, fed_samples)
     };
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -520,6 +535,7 @@ pub struct MlxAsrStream {
     rx: mpsc::Receiver<MlxSinkMsg>,
     fed_samples: u64,
     partial_text: String,
+    partial_chars: usize,
     delta_checkpoints: Vec<(usize, u64)>,
     last_auth_emit: std::time::Instant,
     speech_onset: Option<u64>,
@@ -538,7 +554,8 @@ impl MlxAsrStream {
         match msg {
             MlxSinkMsg::Delta(d) => {
                 self.partial_text.push_str(&d);
-                let chars = self.partial_text.chars().count();
+                self.partial_chars += d.chars().count();
+                let chars = self.partial_chars;
                 self.delta_checkpoints.push((chars, self.fed_samples));
                 if !self.partial_text.trim().is_empty() {
                     let words = stream_words_from_text(
@@ -557,6 +574,7 @@ impl MlxAsrStream {
             }
             MlxSinkMsg::PartialComplete(text) => {
                 // Legacy `/v1/audio/transcriptions/realtime` authoritative snapshot.
+                self.partial_chars = text.chars().count();
                 self.partial_text = text;
                 self.delta_checkpoints.clear();
                 if !self.partial_text.trim().is_empty() {
@@ -586,6 +604,7 @@ impl MlxAsrStream {
                     out.push(AsrEvent::Commit { words });
                 }
                 self.partial_text.clear();
+                self.partial_chars = 0;
                 self.delta_checkpoints.clear();
                 self.speech_onset = None;
                 self.last_speech_sample = 0;
@@ -768,3 +787,66 @@ impl AsrStream for MlxAsrStream {
 
 // silence unused timestamp helper
 const _: fn() -> u64 = now_ms;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linear_map(
+        pos: usize,
+        checkpoints: &[(usize, u64)],
+        onset: u64,
+        last_speech_sample: u64,
+        fed_samples: u64,
+    ) -> u64 {
+        const STREAM_LAG_SAMPLES: u64 = 9_600;
+        let mut prev_chars = 0usize;
+        let mut prev_sample = onset;
+        let mut mapped = fed_samples
+            .max(prev_sample)
+            .max(last_speech_sample.min(fed_samples));
+        for &(cp_chars, cp_sample) in checkpoints {
+            if cp_chars >= pos {
+                mapped = if cp_chars == prev_chars {
+                    cp_sample
+                } else {
+                    let frac =
+                        (pos.saturating_sub(prev_chars)) as f64 / (cp_chars - prev_chars) as f64;
+                    (prev_sample as f64 + cp_sample.saturating_sub(prev_sample) as f64 * frac)
+                        as u64
+                };
+                break;
+            }
+            prev_chars = cp_chars;
+            prev_sample = cp_sample;
+        }
+        mapped.saturating_sub(STREAM_LAG_SAMPLES).max(onset)
+    }
+
+    #[test]
+    fn partial_char_mapping_matches_linear_scan_with_duplicates() {
+        let checkpoints = [(0, 100), (2, 500), (2, 700), (5, 1_000), (9, 1_600)];
+        for pos in 0..14 {
+            assert_eq!(
+                map_partial_char(pos, &checkpoints, 50, 1_200, 3_000),
+                linear_map(pos, &checkpoints, 50, 1_200, 3_000),
+                "position {pos}"
+            );
+        }
+        assert_eq!(
+            map_partial_char(4, &[], 50, 1_200, 3_000),
+            linear_map(4, &[], 50, 1_200, 3_000)
+        );
+    }
+
+    #[test]
+    fn stream_words_from_text_builds_words_in_order() {
+        let checkpoints = [(6, 16_000), (16, 32_000)];
+        let words = stream_words_from_text("Привет мир", &checkpoints, Some(0), 32_000, 32_000);
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].text, "Привет");
+        assert_eq!(words[1].text, "мир");
+        assert!(words[0].start_s <= words[1].start_s);
+        assert!(words[0].end_s <= words[1].end_s);
+    }
+}

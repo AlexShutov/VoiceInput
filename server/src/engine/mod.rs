@@ -559,6 +559,7 @@ struct LiveState {
     start_floor_idx: usize,
     cmd_cursor_sample: u64,
     last_preview_clock_ms: u64,
+    session_started_clock_ms: u64,
 }
 
 struct StreamState {
@@ -1515,6 +1516,7 @@ impl Engine {
         }
         self.recompute_routing(now_c);
         self.reconcile_capture(now_c);
+        self.rotate_live_sessions(now_c);
         self.broadcast_state();
     }
 
@@ -1536,6 +1538,7 @@ impl Engine {
         }
         self.recompute_routing(now_c);
         self.reconcile_capture(now_c);
+        self.rotate_live_sessions(now_c);
         self.broadcast_state();
     }
 
@@ -2065,8 +2068,9 @@ impl Engine {
                 s.connected = true;
                 s.suspended = false;
                 s.close_deadline_clock = None;
-                if let Some(live) = &s.live {
+                if let Some(live) = s.live.as_mut() {
                     live.feed.mark_restart();
+                    live.session_started_clock_ms = now_c;
                 }
             }
             if let Some(rec) = self.active_recording.as_mut()
@@ -2173,6 +2177,7 @@ impl Engine {
                 start_floor_idx: 0,
                 cmd_cursor_sample: 0,
                 last_preview_clock_ms: 0,
+                session_started_clock_ms: now_c,
             });
         }
         let stream = StreamState {
@@ -2906,8 +2911,9 @@ impl Engine {
             let gap = fp.silence_before;
             if gap > 0 {
                 stream.ring.insert_silence(gap);
-                if let Some(live) = &stream.live {
+                if let Some(live) = stream.live.as_mut() {
                     live.feed.mark_restart();
+                    live.session_started_clock_ms = now_c;
                 }
             }
             let lead = fp.trimmed_lead as usize;
@@ -2949,6 +2955,10 @@ impl Engine {
             if let Some(rec) = self.active_recording.as_mut()
                 && rec.stream_canonical == cid
             {
+                if rms > 0.004 {
+                    rec.last_speech_clock_ms = now_c;
+                    rec.last_speech_sample = Some(fp.pos + sample_len);
+                }
                 if gap > 0 {
                     rec.buffer.append_silence(gap);
                 }
@@ -3271,6 +3281,7 @@ impl Engine {
         let _ = self.db.set_puck_muted(&device_id, payload.muted, now_w);
         self.recompute_routing(now_c);
         self.reconcile_capture(now_c);
+        self.rotate_live_sessions(now_c);
         self.broadcast_state();
     }
 
@@ -3366,6 +3377,7 @@ impl Engine {
         self.detach_source_streams(&key, now_c);
         self.recompute_routing(now_c);
         self.reconcile_capture(now_c);
+        self.rotate_live_sessions(now_c);
         self.broadcast_state();
     }
 
@@ -3555,6 +3567,69 @@ impl Engine {
         self.broadcast_state();
     }
 
+    fn live_session_rotation_due(
+        now_c: u64,
+        session_started_clock_ms: u64,
+        last_speech_clock_ms: u64,
+        session_rotate_ms: u64,
+        silence_rotate_ms: u64,
+    ) -> bool {
+        let age = now_c.saturating_sub(session_started_clock_ms);
+        if session_rotate_ms > 0 && age >= session_rotate_ms {
+            return true;
+        }
+        silence_rotate_ms > 0
+            && age >= silence_rotate_ms
+            && now_c.saturating_sub(last_speech_clock_ms) >= silence_rotate_ms
+    }
+
+    /// Rotate long-lived live ASR sessions (plan server/02-asr-engine §3.2): persistent
+    /// StreamingSession accumulates a cumulative transcript and remapping cost grows
+    /// unboundedly, slowing/blocking live preview and commands. Rotate by age or silence
+    /// while the stream is idle so no active dictation words are split.
+    fn rotate_live_sessions(&mut self, now_c: u64) {
+        let session_rotate_ms = self.cfg.asr.session_rotate_ms;
+        let silence_rotate_ms = self.cfg.asr.silence_rotate_ms;
+        if session_rotate_ms == 0 && silence_rotate_ms == 0 {
+            return;
+        }
+        let mut due: Vec<String> = Vec::new();
+        for (cid, stream) in &self.streams {
+            let Some(live) = &stream.live else {
+                continue;
+            };
+            if !Self::live_session_rotation_due(
+                now_c,
+                live.session_started_clock_ms,
+                stream.last_speech_clock_ms,
+                session_rotate_ms,
+                silence_rotate_ms,
+            ) {
+                continue;
+            }
+            let recording_on_stream = self
+                .active_recording
+                .as_ref()
+                .map(|r| r.stream_canonical == *cid)
+                .unwrap_or(false);
+            let commands_busy =
+                stream.activation == Activation::Commands && !self.command_fsm.in_idle();
+            if recording_on_stream || commands_busy {
+                continue;
+            }
+            due.push(cid.clone());
+        }
+        for cid in due {
+            if let Some(stream) = self.streams.get_mut(&cid)
+                && let Some(live) = stream.live.as_mut()
+            {
+                live.feed.mark_restart();
+                live.session_started_clock_ms = now_c;
+                tracing::debug!(stream = %cid, "rotating live asr session");
+            }
+        }
+    }
+
     fn handle_tick_sync(&mut self, now_c: u64, now_w: u64) {
         // auto-enter suffix grace window for "конец промпта (и ввод)"
         if self.command_fsm.in_stopping()
@@ -3676,6 +3751,7 @@ impl Engine {
         }
         self.recompute_routing(now_c);
         self.reconcile_capture(now_c);
+        self.rotate_live_sessions(now_c);
         self.broadcast_state();
         if now_c.saturating_sub(self.last_retention_clock) >= 3_600_000 {
             self.last_retention_clock = now_c;
@@ -3826,9 +3902,6 @@ impl Engine {
                     }
                     let nonempty = !words.is_empty();
                     live.partial_words = words;
-                    if nonempty {
-                        stream.last_speech_clock_ms = now_c;
-                    }
                     if is_commands && !puck_muted && nonempty {
                         let slice = Self::live_command_slice(live);
                         // Авторитетные снимки (preview_only=false) двигают команды старт/стоп;
@@ -4011,8 +4084,10 @@ impl Engine {
             && let Some(rec) = self.active_recording.as_mut()
             && rec.stream_canonical == canonical
         {
-            rec.last_speech_clock_ms = now_c;
-            rec.last_speech_sample = Some(end_sample);
+            rec.last_speech_sample = Some(
+                rec.last_speech_sample
+                    .map_or(end_sample, |current| current.max(end_sample)),
+            );
         }
         let source_key = self.streams.get(canonical).map(|s| s.source.clone());
         if let Some(text) = preview_text
@@ -4421,6 +4496,25 @@ fn activation_str(a: Activation) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_session_rotation_due_by_age_and_silence() {
+        let session = 480_000;
+        let silence = 120_000;
+        assert!(!Engine::live_session_rotation_due(
+            10_000, 0, 10_000, session, silence
+        ));
+        assert!(Engine::live_session_rotation_due(
+            480_000, 0, 479_000, session, silence
+        ));
+        assert!(!Engine::live_session_rotation_due(
+            130_000, 20_000, 125_000, session, silence
+        ));
+        assert!(Engine::live_session_rotation_due(
+            140_000, 20_000, 10_000, session, silence
+        ));
+        assert!(!Engine::live_session_rotation_due(130_000, 0, 10_000, 0, 0));
+    }
 
     #[test]
     fn env_builder_works() {
