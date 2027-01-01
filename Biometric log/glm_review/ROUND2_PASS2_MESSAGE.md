@@ -1,0 +1,70 @@
+# Round 2 GLM — PASS 2 (сообщение готово к вставке)
+
+Прикрепить один файл: `Biometric log/glm_review/round2_part2_plan_rest_archive.md` (Part 2/4: `02_plan.md` §8–§15 + `04_puck_variants_and_archive_strategy.md`).
+Настройки: GLM 5.4, Reasoning Effort = Max, веб-поиск выкл.
+HANDOFF PASS 1 из §8 `review_r2_pass1.md` вставлен дословно в конец промпта.
+
+```text
+Роль: ведущий архитектор-ревьюер плана VoiceInput «Voice Lock». Ты проверяешь контракты протокола/HTTP/БД, dual archive strategy и прошивочную архитектуру вкупе с этапами/тестами.
+
+Это новая сессия без памяти о прошлых чатах. Контекст прошлого прохода — ARCHITECT HANDOFF PASS 1 ниже (и/или файл `Biometric log/glm_review/review_r2_pass1.md` в рабочей папке, если доступен). Не ссылайся на прошлую переписку.
+Вход: `Biometric log/glm_review/round2_part2_plan_rest_archive.md` (Part 2/4: `02_plan.md` §8–§15 + `04_puck_variants_and_archive_strategy.md` целиком). Прочитай из вложения/папки.
+
+Неизменяемые решения пользователя: вся логика биометрии/политика архива на сервере-хабе; порядок сервер (B1–B4) → Mac (B5, Gate G-Mac, U1) → шайба последней (B6 после Espressif IDE/P0, сначала LCD-flavor затем AMOLED) → калибровка B7; телепромптер: серверный alignment + progress-контракт `enroll.*`, переиспользуемый reducer для Mac затем шайбы (T1–T10); два варианта шайбы (LCD-1.85B с TF, AMOLED-1.75C без TF) в одном репозитории с flavor-папками и стратегиями `TfCardArchiveStorage`/`NoTfArchiveStorage`; архив dual-storage: по умолчанию `mac_local`, LCD с готовой картой и включённым в настройках шайбы «Хранить архив на шайбе» → `puck_card` (push-back), capability `archive_storage`, диалог false→true, AMOLED всегда Mac/строка недоступна, подключение не копирует архив; per-device ключи (перенос удалён), NVS `biometric.key`, enforcing сразу после привязки, per-device удаление/отключение голосом на шайбе, приоритет кнопки на USB, без глобального unenroll.
+
+Режим работы: Reasoning Effort = Max, минимум токенов на рассуждения и выводы; не пересказывай план; в чат — только короткая сводка.
+
+Задача: архитектурный ревью §8–§15 и `04`. Проверь конкретно:
+- протокол §8: полнота/именование/версионируемость сообщений (`archive_storage` capability, `archive.storage.*`, `archive.pending/ack/cleared`, `biometric.*`, `enroll.*`, `biometric.test.begin/ready/result`, `button` gesture/приоритет, удалённый transfer), роли/токены, идемпотентность, ошибки/причины, HTTP endpoints/статусы, DB миграции; согласованность с существующими контрактами v1 (unknown fields/tolerance);
+- dual archive `04`: capability-правила (`supported` slot&&card&&writable FAT32&&write-probe&&free≥min), `enabled` NVS, политика эффективного режима (`mac_local`/`puck_card`), fallback/возврат, backfill-on-enable vs no-copy-on-connect, delete-local-after-ack, retention until ack, локальное офлайн «Очистить архив»+epoch sync, per-scope clear, эталон только в puck_card, multi-puck/`archive_puck_id`, пауза во время промпта/немедленный следующий промпт, конкурентность/очередь/ledger/Range/ack/восстановление после обрыва; противоречия между `02` и `04` и README (min_free, backfill, delete, dialog, clear, defaults);
+- прошивка `04` §4: один репозиторий/flavor-папки/`BOARD_FLAVOR`, интерфейсы `board_api` и GoF-роли, отсутствие `#ifdef` в общем ядре, AMOLED/CST9217/AXP2101/QMI8658C/CO5300 ограничения (even coords, 50-line PSRAM buffers, init delays, dark theme), LCD TF SDMMC/FAT32, IDF 5.5.4 vs 5.5.5/6.0.2 и BSP-совместимость, WS RX buffer ≥8–16 КБ, общие host-тесты/on-device P0-чеклист для обоих flavor;
+- конфиг §12, UI-требования §11 (без кнопок-табов, Voice Lock/Archive панели, диалог/AMOLED/fallback/clear), калибровка B7, стандарты тестирования;
+- этапы §13/§14 и порядок разработки: полнота/зависимости/DoD, Gate G-Mac до B6, T1–T10 распределение по этапам, покрытие тестами критериев приёмки, отсутствие требований к шайбе до Gate G-Mac; проверь, что в §8–§15 и `04` не осталось устаревших упоминаний (transfer, advisory по умолчанию, глобальный unenroll, безусловный TF-архив, LCD-only пины/чипы, старый IDF 5.5.4, Dock-клик);
+- подтверди/опровергни ВСЕ пункты HANDOFF PASS 1, найди новые противоречия/пробелы и дай конкретные правки.
+Не сокращай находки ради лимита слов.
+
+Результат: запиши ПОЛНЫЙ отчёт в НОВЫЙ файл `Biometric log/glm_review/review_r2_pass2.md` (перезапиши, если существует; НЕ коммить в git). Шапка (дата 2027-01-01, входы `round2_part2_plan_rest_archive.md` + HANDOFF PASS 1, verdict, counts) + структура:
+[PASS 2 — ARCHITECTURE REVIEW: PLAN §8–§15 + DUAL ARCHIVE/FLAVORS (`04`)]
+1. ARCHITECTURE VERDICT & KEY DECISIONS
+2. BLOCKERS: список (id, раздел, проблема, конкретная правка)
+3. IMPORTANT ISSUES / RISKS: список
+4. CONTRADICTIONS / MISSING CONTRACTS: список
+5. OVERENGINEERING / SIMPLIFICATIONS: список
+6. OPEN QUESTIONS: максимум 6
+7. VERDICT: OK / OK-WITH-FIXES / NOT-READY
+8. ARCHITECT HANDOFF FOR PASS 3: кумулятивный самодостаточный блок (≤~1200 слов; можно больше, если нужно не потерять существенное) для следующей НОВОЙ сессии: подтверждённые решения/инварианты + ВСЕ открытые пункты PASS 1 и новые находки PASS 2 (с разделами и конкретными правками); что проверить в UI-плане `03` и отчёте аудита `05`.
+В ответе в чат напиши ТОЛЬКО короткую сводку (3–6 строк): путь к файлу, verdict, количество блокеров/важных/противоречий/упрощений/вопросов, подтверждение записи HANDOFF в §8. Не дублируй содержимое отчёта в чате.
+
+**8. ARCHITECT HANDOFF FOR PASS 2** (самодостаточный, кумулятивный)
+
+**Контекст.** План Voice Lock (README + `02_plan.md` §1–§7) проверен в Pass 1 (2027-01-01): verdict OK-WITH-FIXES; 6 blockers, 15 important, 17 contradictions, 9 simplifications, 6 open questions. Полный текст — `Biometric log/glm_review/review_r2_pass1.md`. Неизменяемые решения пользователя (биометрия на хабе; порядок B1→B2→B3→B4→B5(G-Mac)→U1→B6→B7; серверный alignment + progress-контракт, reducer Mac первым, C++ порт в B6; два flavor; dual archive `mac_local`/`puck_card`; per-device ключи, enforcing сразу, приоритет кнопки на USB) — подтверждены, противоречий с ними в §1–§7 нет, кроме C5 (флаг `disabled` на шайбе — поправлено).
+
+**Проверенные факты репозитория.** Live-слова ASR имеют `{text,start_s,end_s}` и `AsrEvent::Replace` (`server/src/asr/mod.rs:13`); финальные слова — `clean_final_words` (`engine/finalize.rs:409`), `transcripts.words_json` хранится; `protocol.max_json_message_bytes=16384` (`config.rs:161`), `MAX_FRAME_BYTES=4096` — только аудио-кадры; guards команд 50/30 мс (`config.rs:39–45`); код ошибки `conflict` (409) есть, `busy` — нет; инвариант «1 активный промпт» = `Conflict` (`engine/mod.rs:2467`); сервер сейчас игнорирует кнопку шайбы на USB (`engine/mod.rs` ~2999–3007`); partition table шайбы в репо отсутствует (P0/B6); hello `hardware` = `waveshare_esp32s3_lcd185b` (протокол §3.1).
+
+**Принятые правки (обязательные, с разделами):**
+- §7.1 (B1): uncertain → **hold** (не выдавать сразу); owner → выдать, foreign → отбросить и **не** блокировать; undecided/held блокируют более поздние слова (prefix); 3 uncertain подряд → окно 3 с (owner → выдать всё, foreign → отбросить всё, uncertain → prior=owner → выдать); команды uncertain = отказ; fixture-тесты по сценариям.
+- §7.1/§7.6 (B2): t0 = точка активации, PRE_ROLL-кадры в окна не входят; окна W_k=[t0+k·hop; +W); tail: закрывающее окно полной длины с padding по последней речи, иначе наследование вердикта; короткий промпт: окно с padding при speech ≥ `min_speech_ms`, иначе `insufficient`; `insufficient` = fail-open (текст выдаётся) + строка в матрице §7.6; окна с речью < `min_speech_ms` → `silent`.
+- §5.1/§5.2/T4 (B3): завершение = все предложения + 1.5 с тишины | `enroll.finish` после `min_speech_ms` | `max_read_seconds`; `enroll.idle_timeout_s` до последнего предложения; мягкие статусы → Reading с подсказкой; state machine с `WaitingApproval` (60 с → `aborted{approve_timeout}`), после `enroll.approved` чтение с начала (`attempt+1`, аудио до одобрения отбрасывается); `enroll.begin` идемпотентен на устройство, чужой → `conflict`; `enroll.finish` до минимума → `conflict`, повторный — no-op.
+- §3/§4.4/§5.3/§6 (B4): authority = хаб-реестр (`disabled`, наличие шаблона); NVS `disabled` — зеркало; поток: хаб проверяет фразу → реестр → `biometric.disabled{disabled:true}` / `biometric.key.delete{device_id}` → шайба применяет → ack; нет ack 5 с → откат, «не удалось»; reconcile: `present:false` → деактивация записи, `not_enrolled`; колонки `disabled`, `origin` (`enrolled|device_key`), уникальный частичный индекс по активной записи.
+- §4.1 (B5): checksum = SHA-256 декодированной строки payload; правила генерации (без пробелов, порядок ключей, целые числа, **payload ASCII-only**); `audio_sha256` — одна строка; `purpose` — константа; `voiceprint_id`=`vp_`+UUIDv7; enum `hardware{lcd_1_85b,amoled_1_75c}` с маппингом hello; фикстуры `biometric.key`/`key.delete` + assert < 8 KiB; test vectors Rust/C++.
+- §12.1/§13 (B6): минимальная калибровка `mac_mic` в B5 до G-Mac (критерии: owner ≥95% слов на ≥20 промптах, impostor ≤1%); B7 — полная; `threshold_cmd` отдельный (≥ `threshold`), `threshold_confirm` — вопрос Q5.
+
+**Важные пункты (I1–I15), кратко:** `source` в `biometric.lock`/`biometric.test.*`/`enroll.*` (I1); сессия enrollment/test — hub-exclusive через `conflict`, без нового значения `state` (I2/S9); на Mac `capture.stop` → fresh `audio.begin{activation:"enrollment"}` → `capture.start` обратно (I3); бюджет задержки выдачи (0.5–1.5 с + лаг ASR ≈ до 2.5 с), `hop_ms` настраиваемый (I4); `silent`-вердикт окон без речи и закреплённый препроцессинг (fbank80, CMN per segment) (I5); команды на коротких span: контекст `owner`, guards 50/30→≤100 мс, отдельный порог (I6); маска — timeline-артефакт, live/final = чистые функции, хранить с промптом (I7); мультиверсионность моделей вместо `model_mismatch`=fail-open, пин `ort` (I8); `mic_changed` на Mac (I9); FSM кнопки в рамках одного source, замена USB-раннего `return` в B3, порядок `hello_ok`→`button`→`biometric.key`→`audio.begin` (I10); чанкинг/центроид (I11); snapshot-монотонный progress + фикстуры в `protocol/fixtures/v1` (I12); snapshot замка на промпт (I13); mock-шайба для archive-диалога в B5 (I14); полнота §12: добавить `uncertain_streak`, `extended_window_ms`, `remask_max_segments`, `key_wait_ms`, `key_read_delay_ms`, `cmd_min_speech_ms`, `state_debounce_ms`, `enroll.idle_timeout_s`, `first_speech_timeout_s`, `approve_timeout_s`, таймауты test, `device_ack_timeout_ms`; `[button]` → informational; `min_speech_ms` enrollment → `min_total_speech_ms`; убрать `test_phrase_optional` (I15).
+
+**Противоречия C1–C17** — все замаплены на правки выше (C1→B1, C2 порог triple, C3→B3, C4–C6→B4, C7 `insufficient`/`advisory`/`disabled`-статус, C8→B5, C9→I6, C10→I15, C11/C13→I10, C12→B2, C14→Q2, C15→B5, C16→S8, C17 USB CDC wipe-команда в B6).
+
+**Упрощения S1–S9** (рекомендуется принять): финальный текст = повторное применение маски (S1); убрать NVS `enrolled` (S2); константа `purpose`, убрать `test_phrase_optional`/`[button]` (S3); убрать статус `disabled` (S4); единый путь расширенного окна (S5); мягкие статусы через `enroll.progress{quality}` (S6); `biometric.read` event-driven (S7); voice-check замены = 3 окна/≥2 owner (S8); без нового `state` (S9).
+
+**Открытые вопросы Q1–Q6:** поведение `insufficient` (рек. fail-open); defaults архива `delete_local_after_puck_ack=false`, backfill при `free ≥ backlog+min_free`; закрепление built-in mic + `mic_changed`; `hop_ms` 500 vs 1000 (решить на G-Mac); `threshold_confirm` для деструктивных фраз; puck-настройки PRE_ARMED/touch/PTT (NVS) — до B6 или P0.
+
+**Что Pass 2 должен проверить в §8–§15 и `04`:**
+1. §8 (протокол): закреплены ли B1–B5 и I1–I3/I10 в сообщениях — `source` в `biometric.lock/state/result/test.*`/`enroll.*`; enum `activation` с `enrollment`; направление `biometric.key.delete` (server→puck) и ack; `biometric.read` event-driven; `enroll.*` state machine с `WaitingApproval`, `attempt`, мягкими статусами, идемпотентностью `enroll.begin/finish`; маппинг `busy`→`conflict`; RBAC source-binding (`puck` только `/ws/puck`, `mac_mic` только свой клиент); таймауты test/enroll/approve/ack; golden-фикстуры `biometric.key` (ASCII payload, < 8 KiB) и enroll-последовательности; C++ parity; unknown-field tolerance.
+2. §9 (шайба): NVS-партиция ≥ 32–64 КБ в partition table (P0), WS RX ≥ 8–16 КБ, атомарная запись blob + read-back + echo `biometric.key`, зеркало `disabled`, USB CDC команда стирания ключа (recovery hack), порядок сообщений после `hello_ok`, FSM кнопки (press-down/toggle/PTT/`button_stop`), PRE_ARMED/touch/timeout (Q6), T8 reducer на тех же фикстурах.
+3. §10 Windows: контракт `win_mic` без реализации, hello capability `archive_storage` отсутствует.
+4. §11 UI: состояния телепромптера (Reading/SoftFail/WaitingApproval/Finishing), `mic_changed`-заметка, `insufficient`/`partial` маркеры, HUD без постоянных бейджей, `disabled`-toggle для шайбы из Mac (через хаб).
+5. §12 конфиг: внести I15; `threshold_confirm` (Q5); формулу `min_free = max(256 MiB, 5%)` и «free ≥ backlog + min_free» для backfill (C14/Q2); режим `auto`/override архива.
+6. §13/§14: DoD G-Mac с калибровкой `mac_mic` (B6) и mock-шайбой для archive UI (I14); B3 DoD с заменой USB-кнопки в `engine/mod.rs`; тесты-фикстуры по B1–B3; staged T9 (Mac на G-Mac, C++ в B6).
+7. `04`: capability `archive_storage{hardware,supported,enabled,reason}` — правила supported (slot && card && FAT32 && probe && free ≥ min), `enabled` в NVS шайбы как authority (в отличие от `disabled` замка — там authority хаб), fallback, backfill vs no-copy-on-connect, delete-after-ack, clear+epoch, multi-puck, `TfCardArchiveStorage`/`NoTfArchiveStorage`, flavors/`BOARD_FLAVOR`, отсутствие `#ifdef` в общем ядре, IDF 5.5.5 (P0), устаревшие упоминания (transfer, advisory default, глобальный unenroll, безусловный TF, IDF 5.5.4, Dock-клик).
+```
+
+Дальше: PASS 3 — прикрепить `round2_part3_ui_audit.md` + HANDOFF PASS 2 из §8 `review_r2_pass2.md`; PASS 4 — `round2_part4_research.md` + HANDOFF PASS 3; FINAL — `round2_final_full_plan.md` + HANDOFF PASS 4.

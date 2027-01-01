@@ -99,7 +99,7 @@ windows-client/
 Модуль `ws.rs` повторяет контракт Mac (`mac-client/04-contracts-tests.md` §2):
 
 1. Подключение `ws://<host>:8720/ws/client` через `tokio-tungstenite`; заголовок `Authorization: Bearer <client_token>`; таймаут 3 с. В LAN TLS не обязателен; при ошибке — статус «Нет сервера», backoff 250 мс … 10 с с jitter.
-2. Отправить `hello` (поля протокола `protocol/03-ws-messages.md` §1.1, `capabilities` по возможностям, `preferences: {voice_commands: bool}` — локальная галочка приоритетнее серверного дефолта). Хранить `hello_ok`: `session_id`, `allowed_languages`, параметры capture, состояние цели/замка.
+2. Отправить `hello` (поля протокола `protocol/03-ws-messages.md` §1.1, `capabilities` по возможностям, `preferences: {voice_commands: bool}` — локальная галочка приоритетнее серверного дефолта). `name` (по умолчанию `COMPUTERNAME`) попадает в реестр приёмников сервера и показывается в кольце выбора приёмника на шайбе (`devices.list`); менять имя — через окно настроек. Хранить `hello_ok`: `session_id`, `allowed_languages`, параметры capture, состояние цели/замка.
 3. Циклическая обработка входящих JSON и binary-кадров аудио; таймеры: `activity` раз в 1000 мс, `ping` раз в 15 с, таймаут `pong`; при разрыве — переподключение и новый `hello`.
 4. Таблица сервер→клиент (обработчики):
    - `hello_ok` — сохранить `session_id`/язык/параметры; если `voice_commands` локально включены и сервер прислал `capture.start` — запустить захват; отправить отложенный `select_self`, если был клик до подключения.

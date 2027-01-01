@@ -13,7 +13,7 @@ There are now two puck variants:
 | Variant | Display/touch/PMU/IMU | TF slot | Default archive storage |
 |---|---|---|---|
 | **LCD-1.85B** (existing) | ST77916 360×360 + CST816S, BQ27220/ETA6098, QMI8658A, PCF85063 | **yes** (SDMMC 4-bit, `/sdcard`) | Mac archive; **unless** card is ready AND user enabled «Хранить архив на шайбе» on the puck → switch to puck TF storage |
-| **AMOLED-1.75C** (ordered) | CO5300 466×466 AMOLED + CST9217, AXP2101, QMI8658C, no PCF85063 | **no** | **Mac archive always**; connecting it never copies the archive to the puck; the puck settings row «Хранить архив на шайбе» is visible but unavailable |
+| **AMOLED-1.75C** (ordered) | CO5300 466×466 AMOLED + CST9217, AXP2101, QMI8658C, no PCF85063 | **no** | **Mac archive always**; connecting it never copies the archive to the puck; the puck settings row/toggle «Сохранять все записи» is **hidden entirely** (2027-01-01 user requirement; no TF slot) |
 
 - The **Mac app/server is the default/full archive host** again (all prompts from all sources, as when no puck is connected).
 - **Connecting any puck never triggers a whole-archive copy by itself.** Only an explicit enable action in the puck settings (or the dialog below) may switch storage and (per earlier decision, configurable) backfill the existing Mac archive.
@@ -41,7 +41,7 @@ Rules:
 - `supported=true` iff **all**: board has TF slot (`hardware`), card inserted, mounted as writable FAT32, write-probe succeeds (create+fsync+rename temp), and `free_bytes ≥` effective threshold (proposed default `max(archive.min_free_bytes=256 MiB, 5% of total_bytes)` — configurable; confirm; "не заполнена полностью").
 - `supported=false` in all other cases: AMOLED (`hardware=false`, `reason:"no_slot"`), no card (`no_card`), mount/format fail, read-only, full (`card_full`).
 - `enabled` is a user preference persisted on the puck (NVS) and only meaningful when `hardware && supported`; it can stay `true` while card is temporarily absent so storage resumes automatically when a valid card returns (no repeat dialog).
-- AMOLED: capability always `{hardware:false, supported:false, enabled:false, reason:"no_slot"}`; settings row visible but disabled: «Недоступно в этой версии шайбы (нет слота карты)».
+- AMOLED: capability always `{hardware:false, supported:false, enabled:false, reason:"no_slot"}`; **settings archive toggle hidden entirely** on the puck screen (no TF slot; 2027-01-01 user requirement; Mac pane may show informational line «нет слота карты — архив на Mac»).
 - Puck probes/produces status on boot, card mount/insert/removal polling (awake, card-detect absent → poll every 1–2 s while awake or on settings/prompt/archive activity), free-space check on delivery, and after toggle; sends **new WS message `archive.storage.status {archive_storage:{...}}`** on any change.
 - Hub stores latest capability per device; sends `archive.storage.set {enabled}` to puck when user toggles from Mac UI; puck applies NVS + replies status; toggling locally on puck settings directly sends status.
 
@@ -90,7 +90,11 @@ device_s3/firmware/
                                   # EnrollmentSession, TeleprompterModel, PromptAnimationController,
                                   # BiometricKeyStore, ArchiveSyncManager (uses IArchiveStorage),
                                   # SettingsModel, power/button state machines (board pins via IPins)
-    ui_common/                    # LVGL screens/animations/teleprompter; receives IDisplay + theme profile
+    ui_common/                    # три экрана/анимации синусоид/телепромптер/виджеты по 04-ui-touch-zones §8:
+                                  # theme/, animations/{SineWaveField,SineWaveRenderer}, widgets/{BatteryArc,SectorButton,
+                                  # ReceiverRing,BottomSectorButton}, screens/{ScreenRouter,MainScreen,SettingsScreen,
+                                  # TeleprompterScreen}, teleprompter/WordFlowLayout, resources/{icons,fonts}
+                                  # receives IDisplay + DisplayProfile/theme (arc ~23px LCD/31px AMOLED, fps, safe radii)
     flavors/
       lcd_1_85b/
         pins.h                    # old PINMAP (ST77916 QSPI, CST816S, QMI8658A, BQ27220/ETA6098, PCF85063, TF SDMMC)
@@ -112,7 +116,7 @@ device_s3/firmware/
 ```
 
 - Common core has no `#ifdef BOARD_...` in logic; board selection only instantiates concrete adapters/strategies (factory per flavor). UI/animation common; each display adapter provides `theme_profile` (AMOLED dark background/limited brightness; LCD may use same dark theme for consistency) and timing constraints.
-- Storage strategy lives in each flavor folder as requested: LCD = `TfCardArchiveStorage` (runtime capability/probe, enabled toggle handled by common settings/puck protocol), AMOLED = `NoTfArchiveStorage` (unavailable row in settings). Capability status is produced by `IArchiveStorage::status()` and sent via common protocol.
+- Storage strategy lives in each flavor folder as requested: LCD = `TfCardArchiveStorage` (runtime capability/probe, enabled toggle handled by common settings/puck protocol), AMOLED = `NoTfArchiveStorage` (**archive toggle hidden in settings**, no row). Capability status is produced by `IArchiveStorage::status()` and sent via common protocol.
 - Both flavors share protocol/codec and host tests; build commands documented per flavor; builds produce separate binaries (`voiceinput-puck-lcd`, `voiceinput-puck-amoled`) from same source tree. OTA/device_id distinguishes flavor (`device_id: puck-lcd-01`/`puck-amoled-01`, `hardware` field).
 - IDF/toolchain conflict: old LCD plan pinned ESP-IDF 5.5.4; AMOLED Waveshare examples require 5.5.5/6.0.2 and esp_board_manager/LVGL adapter 0.8.0. Preferred: common ESP-IDF 5.5.5 for both (verify legacy LCD BSP compiles in P0); fallback: per-flavor IDF versions/toolchain (document in CI/build matrix). No code duplication.
 
@@ -137,7 +141,7 @@ Statuses: **FIXED** = updated in this revision or the 2027-01-01 session-2 audit
 | 13 | `план работы/device_s3/01-hardware-bringup-toolchain.md` | Single board/pins/BSP; IDF 5.5.4 vs AMOLED examples 5.5.5/6.0.2; only 16MB flash; no AMOLED boards/components | **OPEN** (revision note added): flavor build matrix, IDF compatibility check, board folders. |
 | 14 | `план работы/device_s3/02-audio-pipeline.md` | Hardcoded LCD audio pins (MCLK2/BCLK48/LRCK38/DIN39/DOUT47/PA9) and DMA assumptions; new board pins differ (MCLK16/BCLK9/LRCK45/DIN10/DOUT8/PA46); ES7210 channel labels RE/FR/FL differ | **OPEN**: move pins to `IPins`/flavor, verify mic channels/AEC on AMOLED P0. |
 | 15 | `план работы/device_s3/03-power-sleep-wake.md` | Assumes BQ27220/ETA6098 USB hysteresis, PCF85063 RTC, touch GPIO4, IMU GPIO8, LCD backlight/PWM; AMOLED has AXP2101 (STATUS1 bit5, percent 0xA4, charge config, ALDO1 MIC), QMI8658C INT1 GPIO21, CST9217 INT GPIO11, no PCF85063 (AXP RTC), CO5300 brightness/sleep/init delays | **OPEN** (revision note): flavor split `IPowerMonitor`/`IPins`; wake mask per flavor; battery policy/AXP rails P0. |
-| 16 | `план работы/device_s3/04-ui-touch-zones.md` | LCD-only: ST77916, BL_PWM LEDC brightness/off, CST816S touch, 16-line buffers; AMOLED needs CO5300 brightness reg 0x51/ACL, SLPIN/DSTBON, even coordinates, 50-line PSRAM buffers, CST9217 mirror, dark animation profile, cold-init delay | **OPEN** (revision note): `IDisplay` + theme profile; audio-first on wake; animation dark set; stress test on AMOLED. |
+| 16 | `план работы/device_s3/04-ui-touch-zones.md` | LCD-only: ST77916, BL_PWM LEDC brightness/off, CST816S touch, 16-line buffers; AMOLED needs CO5300 brightness reg 0x51/ACL, SLPIN/DSTBON, even coordinates, 50-line PSRAM buffers, CST9217 mirror, dark animation profile, cold-init delay | **FIXED/REVISED 2027-01-01:** файл переписан под три экрана + живые синусоиды (canvas/LUT/glow, бюджет кадра, 30/60 fps) + дуга батареи ~3 мм через `DisplayProfile` (23px LCD/31px AMOLED) + кольцо приёмников (`devices.list`/`select_target explicit`) + настройки (Voice Lock bind/unbind, TF-only archive toggle hidden AMOLED, mute) + телепромптер (слова sky→dark blue, WordFlowLayout); ST77916/CO5300/CST/GDMA остаются в flavor adapters `IDisplay`, проверить на плате (P3/P6). |
 | 17 | `план работы/device_s3/05-network-protocol.md` | WS RX buffer 4096 vs new 3.3KB messages need ≥8192; no `archive_storage` capability/status/set; TF archive/backfill/clear assumed unconditional; button semantics updated earlier need final USB priority | **OPEN** (revision note): buffer 8–16KB, add messages, conditional archive; USB priority rule. |
 | 18 | `план работы/device_s3/08-contracts-tests-milestones.md` | Board-specific state machine/BSP references; one board build; tests one flavor; button hold old rule already fixed; no archive strategy interface/no-TF variant | **OPEN** (revision note): common interfaces + two flavor test matrix; host tests for both storage strategies. |
 | 19 | `план работы/device_s3/{06-ble,07-ambient}.md` | Generic mostly; touch/IMU pins referenced indirectly; variant ID absent | **OPEN low**: ensure per-flavor pins/capability in BLE/WoM tests. |
@@ -154,7 +158,7 @@ Additional non-document conflicts to resolve in implementation:
 - Dock click: code now selects this Mac and shows settings window (no focus restore); committed in `9036c3d`; docs/plans/knowledge aligned (audit `05`).
 - Firmware currently absent (`device_s3/firmware` only docs); flavor layout must be created before P0; BSP libraries differ: LCD legacy Waveshare BSP vs AMOLED esp_board_manager (`esp_lcd_co5300`, `esp_lcd_touch_cst9217`, `waveshare/qmi8658`), IDF version compatibility must be checked.
 - `знания/шайба.md` and plans previously referred to `LittleFS /biometric/owner.vp`; consolidated plan uses NVS blob `biometric.key` (aligned in knowledge and `01` research note; remaining protocol/device plan clauses update in B1).
-- New AMOLED screenshot/UI: same LVGL UI can be shared; dark theme/higher brightness limit/temperature/burn-in considerations per flavor; no functional UI difference for Voice Lock except archive settings row unavailable.
+- New AMOLED screenshot/UI: same LVGL UI can be shared (three screens per `план работы/device_s3/04-ui-touch-zones.md`: Main sine waves/battery arc/receiver ring/gear, Settings Voice Lock + TF-only archive toggle + mute, Teleprompter text/colors/«Готово»); dark theme/higher brightness limit/temperature/burn-in considerations per flavor; no functional UI difference for Voice Lock except archive settings row **hidden** on AMOLED; sine-wave animation profile per flavor (DisplayProfile arc thickness ~31px, fps cap, safe radius).
 - Boot/sleep timing: AMOLED panel init has 600+600 ms vendor delays + SLPOUT 120 ms; audio starts at button press independently; first frame may lag; test and optimize in B7.
 - Battery/fuel gauge difference changes battery threshold logic (`≤20% warning, ≤3% no write`) — old BQ27220 current percentages vs AXP2101 0xA4; verify accuracy in P0 and per-flavor policy.
 
@@ -164,7 +168,7 @@ Additional non-document conflicts to resolve in implementation:
 - **Dialog** when an LCD puck reports transition `archive_storage.supported false→true` while `enabled=false`: «Карта памяти готова. Включить хранение архива на шайбе?» buttons «Включить» / «Позже»; never for AMOLED (`no_slot`); re-show only on new false→true transition (or once per card mount).
 - **Puck settings** (future screen): row «Хранить архив на шайбе» — LCD: switch enabled when `supported=true`, disabled hint «Вставьте карту памяти» when no card/full; AMOLED: disabled «Недоступно — нет слота карты»; hint free space. Toggle stored in NVS and sent `archive.storage.status`.
 - **Voice Lock pane**: remove «Перенести голос на устройство…» and transfer UI; «Удалить голос» = delete this device's template only (Mac direct; puck via voice-confirmed phrase on puck; Mac pane future delete-puck-key); keep «Отключить замок» voice-confirmed on puck; no advisory string by default (`Замок активен`, пробный режим only if diagnostic toggle on).
-- **Status strings**: archive fallback notice «Карта шайбы недоступна — новые записи сохраняются на Mac»; AMOLED puck row «Шайба AMOLED (нет слота карты) — архив на Mac».
+- **Status strings**: archive fallback notice «Карта шайбы недоступна — новые записи сохраняются на Mac»; AMOLED puck settings toggle hidden; Mac pane informational line «Шайба AMOLED (нет слота карты) — архив на Mac».
 
 ## 7. Open items to confirm (proposed defaults)
 

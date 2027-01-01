@@ -1,6 +1,8 @@
 # Протокол 05 — Идентификаторы, таймстампы, ошибки, лимиты, идемпотентность
 
 > **Редакция 2027-01-01 (Voice Lock):** в **B1** добавить коды `voiceprint_invalid`, `voiceprint_required` (future), `archive_storage_unavailable`, `enroll_failed`, причины `no_slot/no_card/mount_failed/unsupported_fs/not_writable/card_full`, статусы enrollment/test (`ok/insufficient_speech/inconsistent_speech/busy/failed/aborted`, `phrase_mismatch/score_low`); кнопочный `gesture` (`toggle|push_to_talk`) и приоритет кнопки на USB; старое условие long-press удалено. Дизайн — `Biometric log/02_plan.md` §7–§8; аудит — `05_audit_2027-01-01.md`.
+>
+> **Редакция 2027-01-01 (выбор приёмника):** добавить код `unknown_client` (HTTP/WS: `select_target explicit` с неизвестным `target_client_id`; 404/ошибка payload); `manual_puck_receiver` — допустимое значение `TargetRef.reason` для выбора с шайбы.
 
 ## 1. Идентификаторы
 
@@ -57,6 +59,7 @@ HTTP-статус подбирается по смыслу (см. `04-http-api.m
 | `forbidden` | 403 | HTTP | роль токена не подходит к эндпоинту |
 | `protocol_version_unsupported` | 400 / WS 4402 | WS | мажорная версия не 1; обновить участника |
 | `bad_message` | 400 | WS/HTTP | невалидный JSON/конверт/обязательное поле отсутствует; `details.field` |
+| `unknown_client` | 404 / WS error | WS/HTTP | `select_target explicit`/выбор приёмника: `target_client_id` отсутствует в реестре/БД клиентов; шайба показывает ошибку и откатывает выбор |
 | `bad_frame` | — / WS close 1009 | WS audio | битый бинарный заголовок/длина/каналы: кадр отброшен, при трёх подряд закрывается поток (не соединение); 1009 — только для кадра больше `max_frame_bytes` |
 | `unknown_type` | — | WS | неизвестный `type` (не ошибка соединения; сервер может слать error `unknown_type` в ответ на `request_id`) |
 | `hello_timeout` | — / WS 4408 | WS | нет `hello` за 2 с |
