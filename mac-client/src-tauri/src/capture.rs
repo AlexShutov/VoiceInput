@@ -300,6 +300,8 @@ pub enum EngineCommand {
         stream_id: Option<String>,
         reason: AudioEndReason,
     },
+    SystemSleep,
+    SystemWake,
     Shutdown,
 }
 
@@ -747,6 +749,37 @@ impl CaptureEngine {
                     EngineCommand::StopStream { stream_id, reason } => {
                         self.stop_stream(stream_id, reason)
                     }
+                    EngineCommand::SystemSleep => {
+                        self.close_raw();
+                        self.pre_roll.clear();
+                    }
+                    EngineCommand::SystemWake => {
+                        self.stop_stream(None, AudioEndReason::Error);
+                        self.close_raw();
+                        self.pre_roll.clear();
+                        {
+                            let mut ring =
+                                self.archive.lock().unwrap_or_else(|e| e.into_inner());
+                            *ring = ArchiveRing::new(
+                                ring.native_rate(),
+                                ring.native_channels(),
+                                self.config.archive_ring_ms,
+                            );
+                        }
+                        if let Ok(mut counter) = self.next_frame_counter.lock() {
+                            *counter = 0;
+                        }
+                        if self.strategy.is_warm() && self.raw_stream.is_none() {
+                            if let Err(err) = self.ensure_raw_open() {
+                                logger::warn("capture.warm_open_failed", err.to_string());
+                                self.emit_error(
+                                    "mic_unavailable",
+                                    err.to_string(),
+                                    None,
+                                );
+                            }
+                        }
+                    }
                     EngineCommand::Shutdown => {
                         self.stop_stream(None, AudioEndReason::ServerRequest);
                         self.close_raw();
@@ -823,6 +856,14 @@ impl CaptureController {
 
     pub fn power_change(&self, power: PowerSource) {
         let _ = self.cmd_tx.send(EngineCommand::PowerChange(power));
+    }
+
+    pub fn system_sleep(&self) {
+        let _ = self.cmd_tx.send(EngineCommand::SystemSleep);
+    }
+
+    pub fn system_wake(&self) {
+        let _ = self.cmd_tx.send(EngineCommand::SystemWake);
     }
 
     pub fn shutdown(&self) {

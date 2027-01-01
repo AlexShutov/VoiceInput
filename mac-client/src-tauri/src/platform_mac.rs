@@ -6,9 +6,9 @@
 )]
 
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::APP_ID;
 use crate::logger;
@@ -25,6 +25,9 @@ pub type CFRunLoopRef = *mut c_void;
 pub type CFRunLoopSourceRef = *mut c_void;
 pub type CGEventSourceRef = *mut c_void;
 pub type ObjcId = *mut c_void;
+pub type IONotificationPortRef = *mut c_void;
+pub type IOServiceInterestCallback =
+    unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void);
 
 const CF_UTF8: u32 = 0x0800_0100;
 const CF_STRING_ENCODING_UTF8: u32 = CF_UTF8;
@@ -51,6 +54,12 @@ pub const K_CG_OTHER_MOUSE_DOWN: u32 = 25;
 pub const K_CG_OTHER_MOUSE_UP: u32 = 26;
 pub const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 pub const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
+
+pub const K_IO_MESSAGE_CAN_SYSTEM_SLEEP: u32 = 0xE000_0270;
+pub const K_IO_MESSAGE_SYSTEM_WILL_SLEEP: u32 = 0xE000_0280;
+pub const K_IO_MESSAGE_SYSTEM_WILL_NOT_SLEEP: u32 = 0xE000_0290;
+pub const K_IO_MESSAGE_SYSTEM_WILL_POWER_ON: u32 = 0xE000_0320;
+pub const K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON: u32 = 0xE000_0300;
 
 pub const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
 pub const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
@@ -156,6 +165,14 @@ extern "C" {
 extern "C" {
     fn IOPSCopyPowerSourcesInfo() -> CFTypeRef;
     fn IOPSGetProvidingPowerSourceType(blob: CFTypeRef) -> CFStringRef;
+    fn IORegisterForSystemPower(
+        refcon: *mut c_void,
+        the_port_ref: *mut IONotificationPortRef,
+        callback: IOServiceInterestCallback,
+        notifier: *mut u32,
+    ) -> u32;
+    fn IONotificationPortGetRunLoopSource(notify: IONotificationPortRef) -> CFRunLoopSourceRef;
+    fn IOAllowPowerChange(kernel_port: u32, notification_id: isize) -> i32;
 }
 
 #[link(name = "AVFoundation", kind = "framework")]
@@ -1025,6 +1042,118 @@ pub fn tap_event_type(event: CGEventRef) -> u32 {
     // type передаётся в callback; отдельного вызова CGEventGetType нет в списке FFI.
     let _ = event;
     0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemPowerEvent {
+    WillSleep,
+    SleepCancelled,
+    Wake,
+    ScreenLocked,
+    ScreenUnlocked,
+}
+
+static SYSTEM_POWER_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<SystemPowerEvent>> =
+    OnceLock::new();
+static POWER_CONNECT_PORT: AtomicU32 = AtomicU32::new(0);
+
+fn send_system_power_event(event: SystemPowerEvent) {
+    if let Some(tx) = SYSTEM_POWER_TX.get() {
+        let _ = tx.send(event);
+    }
+}
+
+unsafe extern "C" fn system_power_callback(
+    _refcon: *mut c_void,
+    _service: u32,
+    message_type: u32,
+    message_argument: *mut c_void,
+) {
+    match message_type {
+        K_IO_MESSAGE_CAN_SYSTEM_SLEEP | K_IO_MESSAGE_SYSTEM_WILL_SLEEP => {
+            let port = POWER_CONNECT_PORT.load(Ordering::Relaxed);
+            if port != 0 {
+                let _ = IOAllowPowerChange(port, message_argument as isize);
+            }
+            if message_type == K_IO_MESSAGE_SYSTEM_WILL_SLEEP {
+                send_system_power_event(SystemPowerEvent::WillSleep);
+            }
+        }
+        K_IO_MESSAGE_SYSTEM_WILL_NOT_SLEEP => {
+            send_system_power_event(SystemPowerEvent::SleepCancelled);
+        }
+        K_IO_MESSAGE_SYSTEM_WILL_POWER_ON => {
+            send_system_power_event(SystemPowerEvent::Wake);
+        }
+        K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON => {
+            send_system_power_event(SystemPowerEvent::Wake);
+        }
+        _ => {}
+    }
+}
+
+/// Слежение за сном/пробуждением системы и блокировкой экрана.
+pub fn spawn_system_power_monitor(tx: tokio::sync::mpsc::UnboundedSender<SystemPowerEvent>) {
+    let _ = SYSTEM_POWER_TX.set(tx);
+    let _ = std::thread::Builder::new()
+        .name("voiceinput-power-monitor".to_string())
+        .spawn(|| unsafe {
+            let mut port_ref: IONotificationPortRef = std::ptr::null_mut();
+            let mut notifier: u32 = 0;
+            let connect = IORegisterForSystemPower(
+                std::ptr::null_mut(),
+                &mut port_ref,
+                system_power_callback,
+                &mut notifier,
+            );
+            if connect == 0 || port_ref.is_null() {
+                logger::warn(
+                    "power.monitor_register_failed",
+                    format!("connect={connect} port_null={}", port_ref.is_null()),
+                );
+                return;
+            }
+            POWER_CONNECT_PORT.store(connect, Ordering::Relaxed);
+            let source = IONotificationPortGetRunLoopSource(port_ref);
+            if source.is_null() {
+                logger::warn("power.monitor_source_null", "нет run loop source");
+                return;
+            }
+            let rl = CFRunLoopGetCurrent();
+            CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
+            CFRunLoopRun();
+        });
+    let _ = std::thread::Builder::new()
+        .name("voiceinput-wake-watchdog".to_string())
+        .spawn(|| {
+            let mut prev_wall = SystemTime::now();
+            let mut prev_mono = Instant::now();
+            let mut prev_locked = is_screen_locked();
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let wall = SystemTime::now();
+                let mono = Instant::now();
+                let wall_ms = wall
+                    .duration_since(prev_wall)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let mono_ms = mono.duration_since(prev_mono).as_millis() as u64;
+                prev_wall = wall;
+                prev_mono = mono;
+                if wall_ms > mono_ms.saturating_add(5_000) {
+                    send_system_power_event(SystemPowerEvent::Wake);
+                }
+                let locked = is_screen_locked();
+                if locked != prev_locked {
+                    prev_locked = locked;
+                    send_system_power_event(if locked {
+                        SystemPowerEvent::ScreenLocked
+                    } else {
+                        SystemPowerEvent::ScreenUnlocked
+                    });
+                }
+            }
+        });
 }
 
 #[cfg(test)]
