@@ -2,6 +2,8 @@
 
 Отдельная программа `VoiceInput.exe` для Windows 10/11 ПК. Общается с сервером на MacBook по протоколу (`protocol/*`) через WS `/ws/client` и HTTP API по домашней LAN (например, `ws://MacBook-Pro.local:8720/ws/client` или `ws://<LAN-IP>:8720/ws/client`). Сервер на MacBook всегда включён дома (LaunchAgent), поэтому Windows-клиент — тонкий участник: захват микрофона ПК, выбор цели, активность, вставка текста, загрузка архива исходного качества. Распознавание и архивная БД — на сервере.
 
+> **Редакция 2027-01-01:** подробный план реализации с паритетом реализованного Mac-клиента, перечнем системных методов Win32/WASAPI и фазой W6 Voice Lock/Archive UI — `05-detailed-implementation-plan.md`. Выбор захвата уточнён: прямой WASAPI COM (`windows` crate), не cpal; контракты форматов/ресемплера те же.
+
 ## 1. Роль клиента
 
 1. **UI/переключатель в трее**: иконка в системном трее; клик левой кнопкой — `select_target {mode:"self"}` (ручной pin на этот ПК; в Tauri 2 обязательно `show_menu_on_left_click(false)`, двойной клик не назначается — 01 §2); контекстное меню: статус (цель/источник/состояние), «Использовать этот компьютер», «Авто (по активности)», язык — в MVP всегда `ru` (переключатель RU/EN — опционально позже), «Голосовые команды на микрофоне ПК» (вкл/выкл), «Настройки…», «Выйти». Отображает текущую цель/источник/состояние/язык.
@@ -17,7 +19,7 @@
 ## 2. Стек и структура
 
 - **Tauri 2** (Rust backend + TS UI) — тот же стек, что у macOS-клиента, но отдельный проект/приложение в папке `windows-client/`. Причина: единые подходы (tray, хоткеи, вставка, протокол-крейт), проверено в `dictt` (Windows часть).
-- Rust-крейты: `tokio`, `tokio-tungstenite`, `serde_json`, `voiceinput-protocol`, `cpal` (WASAPI backend), `rubato` (ресемпл), `flacenc` (архив FLAC), `uuid`, `tracing`, `windows` crate (Win32 API: SendInput, GetLastInputInfo, clipboard, foreground/tokens, RegisterHotKey/hooks) или тонкие extern "C" обвязки; `enigo`/`arboard` допустимы как альтернатива для ввода/буфера (выбрать при реализации; прямой `windows` crate даёт больше контроля для clipboard restore/UIPI).
+- Rust-крейты: `tokio`, `tokio-tungstenite`, `serde_json`, `voiceinput-protocol`, `rubato` (ресемпл), `flacenc` (архив FLAC), `uuid`, `tracing`, `reqwest`, `windows` crate (WASAPI COM напрямую, SendInput, GetLastInputInfo, clipboard, foreground/tokens, hooks, питание; cpal допустим как альтернатива через `CaptureBackend`); `enigo`/`arboard` допустимы как альтернатива для ввода/буфера, но прямой `windows` crate даёт контроль для clipboard restore/UIPI.
 - Плагины Tauri: single-instance, autostart, notification (опционально), dialog (опционально).
 - Название/ID: `VoiceInput.exe`, bundle id `com.alex.voiceinput.windows`; установка: portable exe или NSIS/MSI installer (Tauri bundle) в `%LOCALAPPDATA%\Programs\VoiceInput\` (позже; MVP — portable + автозапуск).
 - Структура:
@@ -73,3 +75,4 @@ ws.rs ──► ClientState ──► tray UI + окно настроек
 - `02-wasapi-capture.md` — захват микрофона WASAPI через cpal, форматы/даунмикс/ресемпл/кадры, pre-roll, архивный буфер/upload.
 - `03-activity-hotkeys-injection.md` — `GetLastInputInfo`, хоткей WH_KEYBOARD_LL/RegisterHotKey, вставка SendInput/буфер, UIPI, права микрофона.
 - `04-contracts-tests.md` — Rust/Tauri контракты, конфиг, тесты, критерии приёмки, этапы.
+- `05-detailed-implementation-plan.md` — подробный план реализации: паритет с Mac, системные методы Win32/WASAPI, фокус/live-preview/вставка/UIPI, сон/пробуждение, фаза W6 Voice Lock/Archive UI, тесты и приёмка.
