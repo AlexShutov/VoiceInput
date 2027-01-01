@@ -6,6 +6,8 @@ Authoritative English spec for Claude Part B. It summarizes and complements the 
 
 Product UI, labels, prompts, messages and default language are **English** (`en`). No other localization is required for v1.
 
+Privacy wording: opt-in local dictation app; only explicitly dictated prompts are saved; hands-free voice-command mode is opt-in and user-disableable with a visible screen indicator.
+
 ## 1. Screens and navigation
 
 Three screens, managed by `ScreenRouter` (`ScreenId { Main, Settings, Teleprompter }`), transitions fade/slide 150–200 ms; screen off/wake shows `Main`; first touch while off only wakes the screen and does not activate a button; active recording/processing/teleprompter keeps screen on; screen timeout (default 15 s) applies outside recording/processing/teleprompter.
@@ -21,7 +23,7 @@ Three screens, managed by `ScreenRouter` (`ScreenId { Main, Settings, Teleprompt
 Outer battery arc remains; receiver ring hidden; vertically scrollable card/list inside circular safe area; bottom sector = "Back" (home/back icon) → `MainScreen`.
 Required controls (English labels):
 1. **Voice Lock block** — status line ("Voice bound" / "Voice not bound", lock state); button **"Bind voice"** (or **"Re-bind voice"** when a template exists; starts `enroll.begin` → Teleprompter); button **"Unbind voice"** (enabled when template exists; voice-confirmed phrase through Teleprompter, e.g. "I confirm deleting the puck voiceprint"); canonical toggle/button **"Disable voice lock" / "Enable lock"** (disable requires teleprompter phrase "I confirm disabling biometric lock"; enable immediate, no phrase); disabled states/toasts if hub offline.
-2. **Archive block** — toggle **"Save all recordings"** (subtitle "Store archive on puck"), reflecting NVS `archive_storage_enabled`; **shown only if the puck has a TF card slot** (`archive_storage.hardware == true`, LCD); on AMOLED (`hardware=false`) the row is **hidden entirely**. On LCD without ready card (`supported=false`) show toggle disabled with hint ("Insert memory card", reason); when `supported=true` active; toggle writes NVS and sends `archive.storage.status`, hub applies mode `mac_local` ↔ `puck_card`; show free space if available.
+2. **Archive block** — toggle **"Archive all dictations"** (subtitle "Store archive on puck"), reflecting NVS `archive_storage_enabled`; **shown only if the puck has a TF card slot** (`archive_storage.hardware == true`, LCD); on AMOLED (`hardware=false`) the row is **hidden entirely**. On LCD without ready card (`supported=false`) show toggle disabled with hint ("Insert memory card", reason); when `supported=true` active; toggle writes NVS and sends `archive.storage.status`, hub applies mode `mac_local` ↔ `puck_card`; show free space if available.
 3. Secondary: mute toggle **"Microphone muted"** (`mute.set`); optional language status (`en`). Nothing else required.
 
 ### TeleprompterScreen

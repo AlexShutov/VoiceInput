@@ -36,7 +36,7 @@
 
 | | VoiceInput |
 |---|---|
-| Speech recognition | Local TinyASR (`TelegramMessenger/TinyASR`, multilingual en/ru/uk pack) through MLX on Apple Silicon |
+| Speech recognition | Local TinyASR (`TelegramMessenger/TinyASR`, multilingual TinyASR pack) through MLX on Apple Silicon |
 | Live feedback | Real-time streaming partials, minimal-diff live typing, instant final replacement |
 | Voice commands | Start / stop phrases, auto-Enter phrase, cancellable, finite-state-machine guarded, repeated commands never restart a prompt |
 | Devices | macOS app (ready), Windows app (in active development), ESP32-S3 touch puck (in active development) |
@@ -122,7 +122,7 @@ flowchart LR
 | `mac-client/` | `VoiceInput.app` (Tauri 2, live preview, focus-safe insertion, voice commands, auto-Enter) | Production-ready, installed and tested |
 | `windows-client/` | `VoiceInput.exe` (Tauri 2, WASAPI, tray, hotkeys, injection) | In development |
 | `device_s3/` | ESP32-S3 puck firmware + hardware Rev1.1 pin map & power design | In development |
-| `знания/`, `план работы/` | Engineering knowledge base and component contracts (RU) | Living docs |
+| `knowledge/`, `plans/` | Engineering knowledge base and component contracts (working docs) | Living docs |
 
 ## Quick start (macOS hub)
 
@@ -158,7 +158,7 @@ Requirements: macOS on Apple Silicon, Rust toolchain, Tauri 2 prerequisites, Pyt
 
 **What about Windows and the hardware puck?** The protocol and hub already support them; clients/firmware are in active development in this monorepo.
 
-**Which speech model does it use?** TinyASR (multilingual en/ru/uk pack) running locally through MLX on Apple Silicon, with a streaming live pass and a higher-quality final pass.
+**Which speech model does it use?** TinyASR (multilingual TinyASR pack) running locally through MLX on Apple Silicon, with a streaming live pass and a higher-quality final pass.
 
 **Can I search old dictations?** Yes — every prompt is archived losslessly (FLAC + transcript) in SQLite with full-text search and export/API access.
 

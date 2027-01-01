@@ -11,7 +11,6 @@ Snapshot of the VoiceInput plan as of 2027-01-01, after the puck UI update (thre
 | `FULL_PLAN.md` | Consolidated English core plan snapshot (general plan, Voice Lock, three-screen puck UI, protocol, hub, Windows summary, open blockers). Single-file upload for chat; full copies are in `full_plan/`. |
 | `PUCK_UI_SPEC_EN.md` | Authoritative English spec for the three puck screens, geometry/colors/animation budget, data contracts, file layout and host tests. |
 | `full_plan/` | Full copies of canonical component plans at 2027-01-01: `PLAN.md`, `biometric/{README,02,03,04}.md`, `protocol/01–05 + PLAN`, `server/01–06 + PLAN`, `device_s3/01–08 + PLAN`, `mac-client/01–04 + PLAN`, `windows-client/01–05 + PLAN`. |
-| `references/` | Previous GLM review reports (context, not truth; Claude verifies independently). |
 | `SELF_REVIEW.md` | Our second-pass whole-plan analysis after the new puck UI/receiver requirements: changes made, contradictions fixed, remaining questions for Claude. |
 | `CLAUDE_REVIEW.md` | **Created by Claude:** full architecture/code review report with fixes (plus `## CLAUDE ARCHITECT REVIEW` appended to `FULL_PLAN.md`). |
 
@@ -25,7 +24,7 @@ Snapshot of the VoiceInput plan as of 2027-01-01, after the puck UI update (thre
 ## What changed on 2027-01-01 (review context)
 
 - Puck main screen: live intersecting smooth sine waves during dictation; outer battery circular arc ~3 mm thick (green → red); ring of sector buttons to switch the audio input receiver (list supplied by the hub); bottom small gear sector → settings screen.
-- Settings screen: Voice Lock bind/unbind buttons (+ canonical disable/enable phrase flow and mute); toggle "Save all recordings", visible only on the flavor with a TF card slot (hidden on AMOLED).
+- Settings screen: Voice Lock bind/unbind buttons (+ canonical disable/enable phrase flow and mute); toggle "Archive all dictations", visible only on the flavor with a TF card slot (hidden on AMOLED).
 - Teleprompter screen: text in sentences filling most of the screen; unread words light sky blue → recognized/read words darker blue; "Done".
 - Hub/protocol: known receiver registry + `hello_ok.devices` / `devices.list` broadcast; puck selects a receiver with `select_target explicit` (`manual_puck_receiver`, NVS `selected_client_id`, `unknown_client`); `zone.set` kept as legacy.
 - Product language decisions: English everywhere; default ASR language `en`; English enrollment sentences and command phrases.
@@ -34,4 +33,4 @@ Snapshot of the VoiceInput plan as of 2027-01-01, after the puck UI update (thre
 ## Constraints and known open items
 
 - Mac client, server, and protocol are implemented; Windows client and puck firmware code do not exist yet (puck UI files are Claude's Part B task).
-- Known open blockers from GLM round 2 review remain unresolved in the Voice Lock plan (see `references/glm_review_r2_pass1_v2.md` §8 HANDOFF): uncertain semantics/§7.1, head/tail/pre-roll, enrollment over the commands stream / single Mac capture session, disabled authority/delete direction, `voiceprint.json` contract, calibration before G-Mac. Do not treat them as closed without verification.
+- Known open blockers from GLM round 2 review remain unresolved in the Voice Lock plan (known GLM round 2 blockers): uncertain semantics/§7.1, head/tail/pre-roll, enrollment over the commands stream / single Mac capture session, disabled authority/delete direction, `voiceprint.json` contract, calibration before G-Mac. Do not treat them as closed without verification.

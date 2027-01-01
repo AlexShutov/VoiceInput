@@ -380,7 +380,7 @@ Enroll voice once (e.g., on MacBook with the Voice Lock tab teleprompter), then 
 Transfer is ~3 KB JSON over LAN (sub-50 ms + confirmation UX); validation ~ms; puck writes ~3 KB LittleFS; no model/CPU/RAM cost; hub DB row + provenance metadata. Only optional verification/adaptation uses existing embedding path (~28 ms per window).
 
 ### 13.5 Validation experiments (B8)
-- Enroll owner on MacBook (teleprompter) → transfer template to puck-01 (mock/hardware) → collect owner genuine + impostor utterances on puck → compare cosine distributions and FRR/FAR with transferred template vs puck-enrolled template; tune threshold/option policy; document table in `Biometric log/` or `знания/`.
+- Enroll owner on MacBook (teleprompter) → transfer template to puck-01 (mock/hardware) → collect owner genuine + impostor utterances on puck → compare cosine distributions and FRR/FAR with transferred template vs puck-enrolled template; tune threshold/option policy; document table in `Biometric log/` or `knowledge/`.
 - Repeat later for Windows mic; document whether one-phrase adaptation is recommended.
 
 ### 13.6 Where biometric verification runs (clarification)
@@ -397,5 +397,5 @@ Transfer is ~3 KB JSON over LAN (sub-50 ms + confirmation UX); validation ~ms; p
 - NVIDIA TitaNet: https://huggingface.co/nvidia/speakerverification_en_titanet_large (CC-BY-4.0)
 - Rust crates: `ort` (ONNX Runtime bindings, 2.0.0-rc series), `kaldi-fbank` (pure-Rust Kaldi-compatible online FBank)
 - Local benchmark: temp venv `onnxruntime 1.32.0`, `kaldi-native-fbank`, `soundfile`, `onnx`; audio SpeechBrain `example1.wav`/`example2.flac`; measured 2026-01-01 on this MacBook Pro M1 Pro (scripts temporary, not committed)
-- Puck hardware/BSP in repo: `device_s3/firmware/docs/PINMAP.md`, `device_s3/datasheets/ESP32-S3-Touch-LCD-1.85B_Rev1.1.pdf`, `device_s3/АНАЛИЗ_ПРИМЕРОВ.md`, `знания/шайба.md`, `план работы/device_s3/PLAN.md`; local samples `device_s3_samples/ESP32-S3-Touch-LCD-1.85B/examples/esp-idf/{01_lvgl_demo,02_sd_card,06_mic_test}` (LVGL 9.5.0, esp_lvgl_adapter 0.3.2, QSPI 80 MHz, buffer height 16, PSRAM octal 80M, CPU 240 MHz, SDMMC 4-bit)
-- Architecture/protocol: `знания/обзор_проекта.md`, `знания/протокол.md`, `знания/сервер.md`, `знания/mac-клиент.md`, `план работы/protocol/03-ws-messages.md`, `план работы/mac-client/01-app-ui-dock-tray.md`
+- Puck hardware/BSP in repo: `device_s3/firmware/docs/PINMAP.md`, `device_s3/datasheets/ESP32-S3-Touch-LCD-1.85B_Rev1.1.pdf`, `device_s3/SAMPLES_ANALYSIS.md`, `knowledge/puck.md`, `plans/device_s3/PLAN.md`; local samples `device_s3_samples/ESP32-S3-Touch-LCD-1.85B/examples/esp-idf/{01_lvgl_demo,02_sd_card,06_mic_test}` (LVGL 9.5.0, esp_lvgl_adapter 0.3.2, QSPI 80 MHz, buffer height 16, PSRAM octal 80M, CPU 240 MHz, SDMMC 4-bit)
+- Architecture/protocol: `knowledge/project-overview.md`, `knowledge/protocol.md`, `knowledge/server.md`, `knowledge/mac-client.md`, `plans/protocol/03-ws-messages.md`, `plans/mac-client/01-app-ui-dock-tray.md`

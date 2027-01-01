@@ -97,7 +97,7 @@ Voice Lock is **feasible with low resource cost**. A text-independent speaker-ve
 # 02 — Implementation Plan: VoiceInput Biometric Lock ("Voice Lock")
 
 Date: 2027-01-01 (revised after design Q&A). Status: proposed plan for external review (GLM 5.4) before implementation; no code yet. Companion: [`01_research_report.md`](01_research_report.md).
-Principles: repo methodology (`знания/методология.md`): Rust server/clients (idiomatic traits/composition, no god-objects), C++17 + explicit GoF patterns for puck firmware; protocol changes via `protocol/` crate + `план работы/protocol/`; plans/knowledge updated before/with code; `cargo fmt/clippy` and tests mandatory.
+Principles: repo methodology (`knowledge/methodology.md`): Rust server/clients (idiomatic traits/composition, no god-objects), C++17 + explicit GoF patterns for puck firmware; protocol changes via `protocol/` crate + `plans/protocol/`; plans/knowledge updated before/with code; `cargo fmt/clippy` and tests mandatory.
 
 ---
 
@@ -443,7 +443,7 @@ Button gesture state machine (puck source of truth for timing; hub executes sema
 
 ## 8. Protocol, HTTP API and CLI additions
 
-Backward-compatible optional fields/messages within protocol v1; update `план работы/protocol/03-ws-messages.md`, `04-http-api.md`, `05-errors-conventions.md`, Rust crate + C++ codec + golden fixtures.
+Backward-compatible optional fields/messages within protocol v1; update `plans/protocol/03-ws-messages.md`, `04-http-api.md`, `05-errors-conventions.md`, Rust crate + C++ codec + golden fixtures.
 
 ### 8.1 WS messages (new/optional)
 
@@ -666,7 +666,7 @@ Client config: `biometric.enabled=true`, optional threshold override, folder pat
 | # | Scope | Deliverables / DoD |
 |---|---|---|
 | **B0 — Research & decisions (done)** | Benchmark, landscape, compute/rendering/TF push-back analysis, Q&A decisions, this plan | Docs in `Biometric log/`; confirmed decisions in README |
-| **B1 — Contracts** | Protocol messages/fixtures (`biometric.*`, `enroll.*`, `archive.*`, hello capability, `audio.begin` enrollment marker, `button` gesture extension), schemas (`voiceprint.json`, TF layout, sync ledger), error codes, DB migrations, config defaults; update canonical plans `план работы/protocol|server|device_s3|mac-client` + knowledge, **removing old `button_long_press_ms` local-action clauses and PRE_ARMED screen-on clause** (B-D16/B-D17) | Protocol crate + golden fixtures + C++ parity spec; `cargo test`/fmt/clippy green |
+| **B1 — Contracts** | Protocol messages/fixtures (`biometric.*`, `enroll.*`, `archive.*`, hello capability, `audio.begin` enrollment marker, `button` gesture extension), schemas (`voiceprint.json`, TF layout, sync ledger), error codes, DB migrations, config defaults; update canonical plans `plans/protocol|server|device_s3|mac-client` + knowledge, **removing old `button_long_press_ms` local-action clauses and PRE_ARMED screen-on clause** (B-D16/B-D17) | Protocol crate + golden fixtures + C++ parity spec; `cargo test`/fmt/clippy green |
 | **B2 — Hub biometric core** | Model manifest/download; Rust fbank+CMVN parity tests; `ort` embedder + Mock; template/centroid/checksum; repository; CLI `biometric analyze/verify/show/model`; HTTP voiceprints/config/verify/reference; tests | Unit/integration tests; parity vectors (Python reference); measured Rust RSS/latency recorded |
 | **B3 — Hub runtime gating** | SegmentGate integration into prompt audio/ASR words; filtered preview/final text; `biometric.state`/`biometric.result`; commands gate in commands FSM (owner-only start/stop/auto_enter); ambient vs button semantics; **button FSM for toggle/PTT events (`down`/`up` gesture, latch, stop-on-next-press)**; DB statuses; fail-open matrix; tests incl. mixed-speaker fixtures | Existing 93 server tests green + new; mock-flow: owner words only, foreign filtered, animation state events, owner start/stop accepted, foreign start ignored (no prompt/state), foreign stop ignored, button phrases ignored; button tests: short press latches toggle until next press, long hold releases→PTT stop, both start on down, toggle-latched next press stops, no long-press cancel |
 | **B4 — Hub enrollment teleprompter** | EnrollmentService online WS session; live ASR alignment/fuzzy matcher/progress; embedding finish; reference storage; voiceprint creation; `enroll.*` messages; HTTP upload fallback; tests (fixture speech vs expected sentences, pacing, misreads, manual finish) | Tests green; e2e mock enrollment returns valid key; reference file stored |
@@ -862,7 +862,7 @@ Layout examples:
 7. Feedback/validation: inline errors, dirty/saved indicator, disabled/enabled states, destructive confirmation sheets, loading/empty states, toasts consistent with System Settings style.
 8. Accessibility & keyboard: focus order, VoiceOver labels, Escape/enter handling, full keyboard navigation; ensure text contrast/dark mode.
 9. Tests: extend UI/main.ts state tests (pane selection, save triggers, Voice Lock teleprompter updates, transfer buttons); snapshot/screenshot comparison (light/dark) against reference System Settings style; keep existing Rust client tests (101) and `npm run build` green; manual visual review on macOS hardware.
-10. Docs/knowledge: update `план работы/mac-client/01-app-ui-dock-tray.md`, `знания/mac-клиент.md`, session memory; record final tokens/screenshots.
+10. Docs/knowledge: update `plans/mac-client/01-app-ui-dock-tray.md`, `knowledge/mac-client.md`, session memory; record final tokens/screenshots.
 
 **Optional native SwiftUI track (if R-UI-3/R-UI-4 approves)**
 11. Swift Package prototype: `NavigationSplitView` sidebar + `Form(.grouped)` detail; SettingsAccess/SidebarSettingsKit evaluation; connect to hub local admin API/CLI; compare screenshots; decision gate before committing to a separate `.app` build/signing pipeline.

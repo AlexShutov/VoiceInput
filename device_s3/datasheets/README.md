@@ -16,7 +16,7 @@
 Дополнительно:
 - Репозиторий Waveshare (примеры ESP-IDF, BSP, схема): https://github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B
 - Документация: https://docs.waveshare.com/ESP32-S3-Touch-LCD-1.85B
-- Профиль платы/сессия: `../ПАМЯТЬ_СЕССИИ.md`, канонические факты: `../../знания/шайба.md`.
+- Профиль платы/сессия: `../SESSION_MEMORY.md`, канонические факты: `../../knowledge/puck.md`.
 
 Важно по схеме: **BOOT — маленькая кнопка Key2 на GPIO0** (подтяжка 10 кОм к 3V3, замыкание на GND, активный низкий); **PWR — большая кнопка Key1** в блоке POWER ON/OFF (`PWR_EN` через ECJ23001), не GPIO-ввод.
 
@@ -37,6 +37,5 @@ ES7210 и ES8311 на AMOLED-плате те же микросхемы — ис�
 Дополнительно по AMOLED-плате:
 - Репозиторий Waveshare: https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75C
 - Документация: https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C
-- Карточка товара AliExpress (сохранена из браузера): `../hardware/ESP32-S3-Touch-AMOLED-1.75C/aliexpress_card/product_card.md`
 - Схема BSP Waveshare (`esp_board_manager`): `../hardware/ESP32-S3-Touch-AMOLED-1.75C/board_devices.yaml.txt`, `board_peripherals.yaml.txt`
 - Отдельного даташита самой AMOLED-панели (токи эмиссии) в публичных Resources-And-Documents нет — в исследовании это явно отмечено; токи панели требуют замера на железе.

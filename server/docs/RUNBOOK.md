@@ -3,7 +3,7 @@
 ## Layout
 - `protocol/rust/voiceinput-protocol` — crate `voiceinput-protocol` (edition 2024, serde): constants, binary audio frames, WS message types (client↔server, puck↔server), HTTP DTOs, ids, errors, `Validate` trait, unit + proptest tests.
 - `server/` — crate `voice-input-server` (Rust, axum/tokio, rusqlite bundled FTS5, flacenc/claxon, reqwest, tokio-tungstenite): WS `/ws/client`, `/ws/puck`, HTTP API `/api/v1/*`, hub engine actor (routing, audio pipeline, commands, delivery), FLAC/WAV archive + SQLite WAL/FTS5, MLX adversarial ASR adapter + supervisor, CLI.
-- `server/tests/fixtures/*.wav` — small Russian speech fixtures generated via macOS `say -v Milena` + `afconvert` (16 kHz mono PCM16), used by real MLX tests/bench.
+- `server/tests/fixtures/*.wav` — small English speech fixtures generated via macOS `say -v Milena` + `afconvert` (16 kHz mono PCM16), used by real MLX tests/bench.
 - `server/launchd/com.alex.voiceinput.server.plist`, `server/scripts/{install,uninstall,fetch-models}.sh`, `server/config.example.toml`.
 
 ## Data / config / tokens
@@ -17,8 +17,8 @@
 - Target: `mlx-audio.server` on `http://127.0.0.1:8731` (python from `$DATA/mlx-venv/bin/python`). TinyASR `TelegramMessenger/TinyASR` pack `en-ru-uk` with HF cache at `$DATA/mlx-cache`.
 - Note: PyPI wheel mlx-audio 0.6.13 lacked TinyASR; the venv was updated from upstream git main commit `264110a753ae37f31c6813e23ee1ed5ea90e5326` (still version 0.6.13) where `mlx_audio.stt.models.tinyasr` exists. Reinstall if the venv is recreated:
   `GIT_TERMINAL_PROMPT=0 "$DATA/mlx-venv/bin/pip" install --no-deps --force-reinstall "git+https://github.com/Blaizzy/mlx-audio.git@264110a753ae37f31c6813e23ee1ed5ea90e5326"`
-- Final pass: `POST /v1/audio/transcriptions` (multipart WAV 16k mono, `language=ru`, `response_format=verbose_json`, `word_timestamps=true`); TinyASR default beam is 4 (endpoint has no beam parameter).
-- Live streaming (current): persistent TinyASR `StreamingSession` over WS `/v1/realtime?model=TelegramMessenger/TinyASR&language=ru`; adapter sends PCM16 in 60 ms chunks, deltas give `Partial{preview_only:true}`, authoritative snapshots every ~260 ms give `Partial{preview_only:false}` for command detection, `finish()` commits and yields `Commit`; word timestamps compensate ~0.6 s streaming delay via delta arrival checkpoints. Language `ru` requires the venv patch `server/scripts/patch_mlx_realtime_language.py`. Legacy `/v1/audio/transcriptions/realtime` + `patch_mlx_partials.py` are obsolete for live.
+- Final pass: `POST /v1/audio/transcriptions` (multipart WAV 16k mono, `language=en`, `response_format=verbose_json`, `word_timestamps=true`); TinyASR default beam is 4 (endpoint has no beam parameter).
+- Live streaming (current): persistent TinyASR `StreamingSession` over WS `/v1/realtime?model=TelegramMessenger/TinyASR&language=en`; adapter sends PCM16 in 60 ms chunks, deltas give `Partial{preview_only:true}`, authoritative snapshots every ~260 ms give `Partial{preview_only:false}` for command detection, `finish()` commits and yields `Commit`; word timestamps compensate ~0.6 s streaming delay via delta arrival checkpoints. Language `en` requires the venv patch `server/scripts/patch_mlx_realtime_language.py`. Legacy `/v1/audio/transcriptions/realtime` + `patch_mlx_partials.py` are obsolete for live.
 - Supervisor (`MlxSupervisor` in `src/asr/supervisor.rs`): adopts an already healthy external server on 8731, otherwise spawns `python -m mlx_audio.server --host 127.0.0.1 --port 8731 --log-dir $DATA/logs` with stdout/stderr `$DATA/logs/mlx-audio.log`, pid `$DATA/run/mlx-audio.pid`, `HF_HOME=$DATA/mlx-cache`, warms model via `POST /v1/models?model_name=...`, health checks every `mlx_health_interval_ms`, exponential restart backoff 1→2→…≤30 s, 10-minute restart-loop guard, status fields (`mlx_pid`, `mlx_restarts`, `mlx_last_error`, `mlx_rss_bytes`, `asr.ready`) exposed in `/api/v1/status`.
 
 ## Commands
@@ -49,6 +49,6 @@ voice-input-server version
 - Real MLX tests/bench require `mlx-audio.server` up on 8731 with TinyASR loaded (they skip gracefully otherwise):
   `cargo test --release --test real_mlx real_mlx_bench -- --ignored --nocapture`
 
-- Live ASR uses `/v1/realtime?model=...&language=ru` (persistent TinyASR StreamingSession, manual commit): apply `python3 server/scripts/patch_mlx_realtime_language.py` to venv `server.py` once (and again after venv recreation), restart MLX. `server/scripts/patch_mlx_partials.py` is an obsolete historical patch for the old `/v1/audio/transcriptions/realtime` endpoint — harmless, not required for live.
+- Live ASR uses `/v1/realtime?model=...&language=en` (persistent TinyASR StreamingSession, manual commit): apply `python3 server/scripts/patch_mlx_realtime_language.py` to venv `server.py` once (and again after venv recreation), restart MLX. `server/scripts/patch_mlx_partials.py` is an obsolete historical patch for the old `/v1/audio/transcriptions/realtime` endpoint — harmless, not required for live.
 
 - Protocol golden fixtures: `protocol/fixtures/v1/*.json` are generated by `cargo run --example gen_fixtures -- ../../fixtures/v1` from `protocol/rust/voiceinput-protocol` and checked by `tests/fixtures.rs`. Protocol now has 26 tests, server 79 tests (61 unit + 2 http_limits + 12 mock_flows + 3 real_mlx + 1 supervisor; 1 ignored bench).
