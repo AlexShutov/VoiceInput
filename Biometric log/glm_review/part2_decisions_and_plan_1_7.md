@@ -97,7 +97,7 @@ Voice Lock is **feasible with low resource cost**. A text-independent speaker-ve
 # 02 — Implementation Plan: VoiceInput Biometric Lock ("Voice Lock")
 
 Date: 2027-01-01 (revised after design Q&A). Status: proposed plan for external review (GLM 5.4) before implementation; no code yet. Companion: [`01_research_report.md`](01_research_report.md).
-Principles: repo methodology (`знания/методология.md`): Rust server/clients (idiomatic traits/composition, no god-objects), C++17 + explicit GoF patterns for puck firmware; protocol changes via `protocol/` crate + `план работы/protocol/`; plans/knowledge updated before/with code; `cargo fmt/clippy` and tests mandatory.
+Principles: repo methodology (`knowledge/methodology.md`): Rust server/clients (idiomatic traits/composition, no god-objects), C++17 + explicit GoF patterns for puck firmware; protocol changes via `protocol/` crate + `plans/protocol/`; plans/knowledge updated before/with code; `cargo fmt/clippy` and tests mandatory.
 
 ---
 

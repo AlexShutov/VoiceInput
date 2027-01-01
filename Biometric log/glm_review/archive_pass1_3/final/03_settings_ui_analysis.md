@@ -108,7 +108,7 @@ Layout examples:
 7. Feedback/validation: inline errors, dirty/saved indicator, disabled/enabled states (e.g., restore button only when allowed, enroll buttons disabled while dictation is active), destructive confirmation sheets, loading/empty states, toasts consistent with System Settings style.
 8. Accessibility & keyboard: focus order, VoiceOver labels, Escape/enter handling, full keyboard navigation; ensure text contrast/dark mode.
 9. Tests: extend UI/main.ts state tests (pane selection, save triggers, Voice Lock teleprompter updates, lock-state strings/badges, transfer/approval buttons, unenroll confirmation, `ready`+empty-text preview erasure without insertion/Enter); snapshot/screenshot comparison (light/dark) against reference System Settings style; keep existing Rust client tests (101) and `npm run build` green; manual visual review on macOS hardware.
-10. Docs/knowledge: update `план работы/mac-client/01-app-ui-dock-tray.md`, `03-activity-hotkeys-injection.md` (finalization with empty text), `знания/mac-клиент.md`, session memory; record final tokens/screenshots.
+10. Docs/knowledge: update `plans/mac-client/01-app-ui-dock-tray.md`, `03-activity-hotkeys-injection.md` (finalization with empty text), `knowledge/mac-client.md`, session memory; record final tokens/screenshots.
 
 **Optional native SwiftUI track (if R-UI-3/R-UI-4 approves)**
 11. Swift Package prototype: `NavigationSplitView` sidebar + `Form(.grouped)` detail; SettingsAccess/SidebarSettingsKit evaluation; connect to hub local admin API/CLI; compare screenshots; decision gate before committing to a separate `.app` build/signing pipeline.

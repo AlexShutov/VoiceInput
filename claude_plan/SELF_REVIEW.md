@@ -6,7 +6,7 @@ Date: 2027-01-01. This is our cross-plan review after the updates; it is not the
 
 1. **Three puck screens** (`full_plan/device_s3/04-ui-touch-zones.md`, English summary `PUCK_UI_SPEC_EN.md`):
    - `MainScreen`: live intersecting smooth sine waves in the center during dictation (`SineWaveField` + `SineWaveRenderer`, LUT, smooth phases/amplitude from RMS, colors owner green/foreign red/neutral blue, 30 fps LCD/up to 60 AMOLED budget, animation timer stopped when screen off); outer battery arc ~3 mm (LCD ≈23 px, AMOLED ≈31 px via `DisplayProfile`), gradient green→yellow/orange→red, 20%/3% thresholds; ring of sector receiver buttons (`devices.list`), optimistic selection/rollback, offline style; bottom small gear sector → `SettingsScreen`.
-   - `SettingsScreen`: "Bind voice" ("Re-bind voice"), "Unbind voice" (voice phrase via teleprompter), canonical disable/enable lock (phrase on disable), toggle "Save all recordings" (`archive_storage_enabled`) **visible only when a TF slot exists** (hidden on AMOLED), mute, bottom "Back" sector.
+   - `SettingsScreen`: "Bind voice" ("Re-bind voice"), "Unbind voice" (voice phrase via teleprompter), canonical disable/enable lock (phrase on disable), toggle "Archive all dictations" (`archive_storage_enabled`) **visible only when a TF slot exists** (hidden on AMOLED), mute, bottom "Back" sector.
    - `TeleprompterScreen`: same frame (battery arc, low-alpha background waves), text in sentences filling almost the whole screen; words `unread` light sky blue `#9EDCFF` → `read` darker blue `#2563EB`/`#1D4ED8` (current accent + underline); `WordFlowLayout` without word breaks/auto-scroll; "Done"/cancel/errors; reducer parity with Mac T9. Default language `en`; enrollment sentences and phrases in English.
    - File layout for Claude: `components/ui_common/{theme,animations,widgets,screens,teleprompter,resources}`, models in `app_core`, `DisplayProfile` per flavor, host tests in `tests/ui_host`.
 2. **Receiver list and puck selection**:
@@ -15,7 +15,7 @@ Date: 2027-01-01. This is our cross-plan review after the updates; it is not the
    - `device_s3/PLAN/05/08`: NVS `selected_client_id`, CLI `receiver list/select`, `select_target` outgoing, `devices.list` incoming, tests/P3/P5b/acceptance.
 3. **Voice Lock/archive coherence**: `Biometric log/README` (D-13; D-10: AMOLED toggle hidden), `02_plan` (G11, B-D29, B-D26, messages, T8, common `ui_common`, budgets, B1/B6, acceptance), `03`/`04` (AMOLED toggle hidden on puck; Mac pane may show info line), root `full_plan/PLAN.md`, knowledge files, Windows plan 05 (PC name appears in `devices.list`).
 4. **Language decision**: product UI, prompts, voice commands, enrollment sentences, confirmation phrases, and default ASR language are now **English** (`en`); explicit mentions of the previous language replaced in canonical plans; anonymous two-letter codes changed to `en` in plan specs.
-5. **Claude package**: this folder with `CLAUDE.md`, `README.md`, `CLAUDE_PROMPT.md`, `FULL_PLAN.md`, `PUCK_UI_SPEC_EN.md`, full plan copies in `full_plan/`, review context in `references/`.
+5. **Claude package**: this folder with `CLAUDE.md`, `README.md`, `CLAUDE_PROMPT.md`, `FULL_PLAN.md`, `PUCK_UI_SPEC_EN.md`, full plan copies in `full_plan/`.
 
 ## 2. Contradictions checked and fixed
 
@@ -34,12 +34,12 @@ Date: 2027-01-01. This is our cross-plan review after the updates; it is not the
 
 ## 3. Open questions/risks for Claude (verify and rule)
 
-1. **Voice Lock final pass is not complete**: known blockers from GLM round 2 (`references/glm_review_r2_pass1_v2.md`): uncertain semantics/§7.1, head/tail/pre-roll, enrollment over commands stream/single Mac capture session, disabled authority/delete direction, `voiceprint.json` contract, calibration before G-Mac. Verify independently; check no conflict with new UI/receivers.
+1. **Voice Lock final pass is not complete**: known blockers from GLM round 2: uncertain semantics/§7.1, head/tail/pre-roll, enrollment over commands stream/single Mac capture session, disabled authority/delete direction, `voiceprint.json` contract, calibration before G-Mac. Verify independently; check no conflict with new UI/receivers.
 2. **Receiver selection semantics**: one global `TargetManager` pin remains; puck selection sets the global pin on the receiver, client `self/auto` clears it — confirm desired behavior (alternative: separate per-puck preference without global pin). Cover: client selects self while puck selected another receiver; offline selected client returns; multiple clients in one zone.
 3. **`devices.list` contents**: includes known offline clients with `online:false`. If strictly "connected online only" is desired, filter or keep for status display; check ring UX with >5 devices and long names.
 4. **Protocol crate**: extending `select_target` to puck requires updating Rust crate `voiceinput-protocol` types/fixtures; verify compatibility with existing server/client types and `devices.list` in `ServerToPuck`; register `unknown_client`.
 5. **Server/Mac code**: verify actual registry/routing/status implementation against new fields; check real Mac bugs against the pinned GitHub SHA and the English-language target (plan says English everywhere; existing code may have legacy localization pending migration).
 6. **UI/performance**: confirm 30 fps LCD / 60 AMOLED feasible with audio+Wi-Fi+animation on ESP32-S3; verify text sizes/contrast on 360/466; confirm LVGL canvas/custom draw and double buffering availability; AMOLED power with waves and timer stop when off.
-7. **Settings screen scope**: whether to keep only Voice Lock + archive + mute or add language/brightness rows; verify "Save all recordings" maps unambiguously to `archive_storage.enabled` and `archive.storage.status/set` directions match hub policy.
+7. **Settings screen scope**: whether to keep only Voice Lock + archive + mute or add language/brightness rows; verify "Archive all dictations" maps unambiguously to `archive_storage.enabled` and `archive.storage.status/set` directions match hub policy.
 8. **Teleprompter**: model/word-flow must match Mac T6/T9 reducer on shared fixtures; verify word colors/scroll do not conflict with enrollment highlight states and confirmation phrases reuse the same screen.
 9. **Mac source on GitHub**: find real bugs/mismatches with plan/server and the new English-target decisions; evidence must cite `file:line` at the recorded SHA.

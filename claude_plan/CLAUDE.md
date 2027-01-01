@@ -7,10 +7,10 @@ Read this first. It fixes the code-grounding rule and the output format.
 - Repository: **https://github.com/AlexShutov/VoiceInput.git**, branch `main`.
 - Before any analysis of the macOS app or claims about current code, **obtain the current repository source**:
   ```bash
-  git clone https://github.com/AlexShutov/VoiceInput.git /tmp/voiceinput-repo
+  git clone https://github.com/AlexShutov/VoiceInput.git ./voiceinput-repo
   # or, if already cloned:
-  git -C /tmp/voiceinput-repo fetch origin main && git -C /tmp/voiceinput-repo checkout main && git -C /tmp/voiceinput-repo pull --ff-only origin main
-  git -C /tmp/voiceinput-repo rev-parse HEAD   # record this SHA in the report
+  git -C ./voiceinput-repo fetch origin main && git -C ./voiceinput-repo checkout main && git -C ./voiceinput-repo pull --ff-only origin main
+  git -C ./voiceinput-repo rev-parse HEAD   # record this SHA in the report
   ```
   If GitHub is unreachable or access is denied, record that limitation and mark conclusions "not confirmed by code". **Do not invent** files, functions, behavior or bugs from memory.
 - Inspect real files in the clone: `mac-client/` (`src-tauri/src/*.rs`, `src/main.ts`, `index.html`, `package.json`, tests, `tauri.conf.json`), plus `server/src/`, `protocol/rust/voiceinput-protocol/src/`, `device_s3/`, `windows-client/` where relevant. Open files and check lines; do not rely only on names.
@@ -25,7 +25,6 @@ Read in this order (fall back to `claude_plan/full_plan/` if paths differ in the
 2. `claude_plan/FULL_PLAN.md` — consolidated English snapshot of the current plan (general plan, Voice Lock, three-screen puck UI, protocol, hub, Windows plan).
 3. `claude_plan/PUCK_UI_SPEC_EN.md` — authoritative English spec for the three puck screens and file layout (Part B).
 4. `claude_plan/full_plan/` — full copies of canonical component plans (`biometric/`, `protocol/`, `server/`, `device_s3/`, `mac-client/`, `windows-client/`, `PLAN.md`).
-5. `claude_plan/references/` — previous review reports (context only, not truth; verify yourself).
 6. Current versions of the same plans and actual code in the repository clone (may be newer than the snapshot).
 
 **Target product language:** English everywhere — UI labels, voice prompts, enrollment sentences, confirmation phrases, assistant text, default ASR language `en` (`allowed_languages: ["en"]` in MVP). Existing code may still contain legacy localization strings pending migration; if plan and code disagree, report it as a mismatch.

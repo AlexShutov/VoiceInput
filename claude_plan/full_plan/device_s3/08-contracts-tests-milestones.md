@@ -2,12 +2,12 @@
 
 > **Редакция 2027-01-01 (Voice Lock + вторая шайба AMOLED-1.75C):** добавлен второй вариант шайбы (AMOLED 466×466 CO5300, CST9217, AXP2101, QMI8658C, 32 МБ Flash, **без TF-слота**) — другая ревизия платы, не только экран. Прошивка: один репозиторий, общие `board_api`/`app_core`/`ui_common` + две flavor-папки `flavors/lcd_1_85b/` и `flavors/amoled_1_75c/` (пины, драйверы, стратегии архива `TfCardArchiveStorage`/`NoTfArchiveStorage`), сборка `BOARD_FLAVOR`. Архив теперь **две стратегии**: по умолчанию весь архив хранит Mac (`mac_local`, как без шайбы; подключение шайбы не копирует архив); для LCD-1.85B с готовой TF-картой и включённым в настройках шайбы "Store archive on puck" — режим `puck_card` (push-back); поле capability `archive_storage{hardware,supported,enabled,...}` в hello/status + сообщения `archive.storage.status/set`; AMOLED всегда Mac, строка настроек недоступна/скрыта. Биометрия: per-device ключи (перенос Mac→шайба удалён), ключ в NVS `biometric.key`, замок сразу enforcing после привязки (advisory — только опциональная диагностика), per-device удаление/отключение (на шайбе голосом по телепромптеру), приоритет кнопки на USB. Полный дизайн, матрица состояний и **аудит конфликтов по файлам** — `Biometric log/04_puck_variants_and_archive_strategy.md`, консолидированный план — `Biometric log/02_plan.md`, README/решения — `Biometric log/README.md`. Пункты ниже с LCD-специфичными пинами/чипами/BSP и безусловным TF-архивом относятся к первой плате и подлежат flavor-параметризации в B1/P0.
 >
-> **Редакция 2027-01-01 (UI: три экрана + приёмники):** `puck_ui` переработан по `04-ui-touch-zones.md`: `MainScreen` (синусоиды, дуга батареи ~3 мм, кольцо приёмников из `devices.list`, шестерёнка → настройки), `SettingsScreen` (привязка/отвязка Voice Lock + disable/enable, toggle "Save all recordings" только при TF-слоте/скрыт на AMOLED, mute), `TeleprompterScreen` (текст предложениями, слова светло-небесно-синий → тёмно-синий, "Done"); `TouchZone` заменён на выбор приёмника (`onReceiverSelected`), `selected_client_id` в NVS; модели `ReceiverListModel/SineWaveField/WordFlowLayout/TeleprompterModel` и файлы `ui_common` — см. 04 §8.
+> **Редакция 2027-01-01 (UI: три экрана + приёмники):** `puck_ui` переработан по `04-ui-touch-zones.md`: `MainScreen` (синусоиды, дуга батареи ~3 мм, кольцо приёмников из `devices.list`, шестерёнка → настройки), `SettingsScreen` (привязка/отвязка Voice Lock + disable/enable, toggle "Archive all dictations" только при TF-слоте/скрыт на AMOLED, mute), `TeleprompterScreen` (текст предложениями, слова светло-небесно-синий → тёмно-синий, "Done"); `TouchZone` заменён на выбор приёмника (`onReceiverSelected`), `selected_client_id` в NVS; модели `ReceiverListModel/SineWaveField/WordFlowLayout/TeleprompterModel` и файлы `ui_common` — см. 04 §8.
 
 
 ## 1. Архитектура задач приложения (`app_main`) и C++ контроллеры
 
-Прошивка — **C++17 с ООП и явными GoF-паттернами** (решение Ш-01; обязательное правило `AGENTS.md`/`знания/методология.md` §4); C-интерфейс только на границе ESP-IDF/BSP/LVGL (тонкие адаптеры). Точка входа `app_main` создаёт контроллеры и задачи, вся логика — в классах с одной ответственностью:
+Прошивка — **C++17 с ООП и явными GoF-паттернами** (решение Ш-01; обязательное правило `AGENTS.md`/`knowledge/methodology.md` §4); C-интерфейс только на границе ESP-IDF/BSP/LVGL (тонкие адаптеры). Точка входа `app_main` создаёт контроллеры и задачи, вся логика — в классах с одной ответственностью:
 
 ```
 app_main()
@@ -28,7 +28,7 @@ app_main()
 enum class AppState {
     Boot = 0,        // инициализация после пробуждения
     PreArmed,        // P4b (WoM): экран on, ждём кнопку/зону; вне MVP (в MVP тач/кнопка будят сразу в Active/Recording)
-    Listening,       // continuous commands-поток активен (по capture.start), экран может быть выкл (Dim)
+    Listening,       // commands-поток ожидания команд (запись по "start prompt") активен (по capture.start), экран может быть выкл (Dim)
     Recording,       // идёт запись промпта (кнопка или команда "start prompt" от сервера)
     Processing,      // запись завершена, ждём recording.finalized (таймаут 20 с)
     Dim,             // бодрствуем (USB): экран off, аудио/команды активны
@@ -91,7 +91,7 @@ struct AppEvent { AppEventKind kind; /* Button(tap|down|up), Cancel, TouchReceiv
 - [ ] Тач из deep sleep будит по GPIO4 (экран on, без записи); кнопка всегда будит; втыкание USB в deep sleep не будит.
 - [ ] Финал промпта на шайбе приходит через `recording.finalized` (`status`, `text`, `error.code`, `delivery_status`), НЕ через отдельное `text`; показ текста 3–5 с; failed/cancelled/таймаут 20 с → экран ошибки/тост «промпт не сохранён».
 - [ ] Экран загорается при начале речи (в бодрствующем режиме с voice-listen) и при кнопке/таче; гаснет по локальному таймауту 15 с (не во время записи/обработки); `activation_config` из hello_ok — информационный, источник истины NVS.
-- [ ] Тач/экраны: главный экран — живые пересекающиеся синусоиды во время диктовки (плавные, без рывков), внешняя дуга батареи толщиной ~3 мм и градиент зелёный→красный, кольцо приёмников (MacBook/Windows ПК из `devices.list`, выбранный/офлайн, тап → `select_target explicit`, подтверждение/откат), нижняя шестерёнка → настройки; настройки — привязка/отвязка Voice Lock (и disable/enable), toggle "Save all recordings" виден только при TF-слоте (на AMOLED скрыт), mute, назад; телепромптер — несколько предложений почти на весь экран, слова меняют цвет светло-небесно-синий→тёмно-синий по мере диктовки, "Done"/ошибки/отмена; UI отражает idle/listening/recording/processing/partial/final/battery/wifi.
+- [ ] Тач/экраны: главный экран — живые пересекающиеся синусоиды во время диктовки (плавные, без рывков), внешняя дуга батареи толщиной ~3 мм и градиент зелёный→красный, кольцо приёмников (MacBook/Windows ПК из `devices.list`, выбранный/офлайн, тап → `select_target explicit`, подтверждение/откат), нижняя шестерёнка → настройки; настройки — привязка/отвязка Voice Lock (и disable/enable), toggle "Archive all dictations" виден только при TF-слоте (на AMOLED скрыт), mute, назад; телепромптер — несколько предложений почти на весь экран, слова меняют цвет светло-небесно-синий→тёмно-синий по мере диктовки, "Done"/ошибки/отмена; UI отражает idle/listening/recording/processing/partial/final/battery/wifi.
 - [ ] Производительность UI: 30 fps LCD/AMOLED (60 — опционально AMOLED по бюджету), время кадра волн в бюджете 04 §1/§4 при одновременной записи аудио+Wi-Fi; нет рывков/мерцания/утечек PSRAM; экран Off не рисует.
 - [ ] Сон (P4a): на батарее deep sleep с wake кнопкой/тачем (замеренный средний ток и оценка автономности в `POWER.md`); на USB — бодрствование/DIM с командами; заряд отображается; низкий заряд обрабатывается (≤3% — не писать, «зарядите», сон).
 - [ ] Провижининг через USB CLI сохраняет Wi-Fi/сервер/токен/зону в NVS и переживает перезагрузку; токен/пароль не логируются и **не эхоятся при вводе**.
@@ -117,7 +117,7 @@ struct AppEvent { AppEventKind kind; /* Button(tap|down|up), Cancel, TouchReceiv
 
 **P5b. Интеграция с Windows-клиентом (после реализации клиента Windows, 0.5–1 день)**: приёмник Windows ПК в кольце главного экрана, выбор `select_target explicit`, вставка/архив на Windows; зависимость от этапа W-клиента (см. windows-client план).
 
-**P6. Полировка/надёжность (1–2 дня)**: soak, реконнекты, resume, лимиты буфера, логи, README/RUNBOOK, обновление критериев приёмки; при желании — BLE фаза 2 и задел ambient (P7). Milestone: все чекбоксы §4 закрыты.
+**P6. Полировка/надёжность (1–2 дня)**: soak, реконнекты, resume, лимиты буфера, логи, README/RUNBOOK, обновление критериев приёмки; при желании — BLE фаза 2 и future hook ambient (P7). Milestone: все чекбоксы §4 закрыты.
 
 ## 6. Риски и что проверить раньше
 

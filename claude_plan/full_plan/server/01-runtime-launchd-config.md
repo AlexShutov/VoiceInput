@@ -155,7 +155,7 @@ mlx_restart_backoff_ms = 1000    # старт backoff рестарта (эксп
 mlx_max_restarts_per_10min = 10  # защита от циклов рестартов
 mlx_warmup_on_start = true   # прогреть загрузку модели до asr.ready=true
 default_language = "en"
-allowed_languages = ["en"]   # MVP: голос всегда en (D21); other languages — задел/ручной выбор позже (пакет en-ru-uk)
+allowed_languages = ["en"]   # MVP: голос всегда en (D21); other languages — future hook/ручной выбор позже (пакет en-ru-uk)
 max_pending_jobs = 16        # очередь финальных проходов
 # --- CPU-эталон/резерв (tinyasr_cpu; не активен при engine="mlx_audio") ---
 model = "en-ru-uk"           # имя папки/файла модели; en-ru-uk.tzf
@@ -210,7 +210,7 @@ auto_enter_grace_ms = 450       # окно ожидания суффикса «�
 command_fsm = "statig 0.4"      # конечный автомат команд Idle/Recording/Stopping/Finishing (библиотека statig, MIT)
 command_fuzzy_max_distance = 1   # Левенштейн для слова "промпта" и вариаций
 command_match_window_tokens = 4
-listen_when_no_puck_commands_enabled = false  # непрерывное прослушивание на встроенном микрофоне Mac по умолчанию выкл (приватность/батарея)
+listen_when_no_puck_commands_enabled = false  # режим ожидания голосовых команд (opt-in) на встроенном микрофоне Mac по умолчанию выкл (приватность/батарея)
 button_mode = "toggle"          # "toggle" (button.action="tap") | "hold" ("down"/"up") — информационно: сервер реагирует на action
 button_long_press_ms = 2000     # информационно/локально у шайбы; сервер поле не использует (принимается для совместимости)
 auto_stop_on_silence_ms = 30000   # страховка для режима команд (если не сказали "end prompt")
@@ -272,7 +272,7 @@ puck_idle_timeout_ms = 60000
 # text_resend_window_ms — удалено решением D20: повторная доставка text после реконнекта не делается
 
 [future]
-ambient_enabled = false      # задел под Pi 5 хаб; в MVP false
+ambient_enabled = false      # future hook под Pi 5 хаб; в MVP false
 ```
 
 Заметки по валидации:

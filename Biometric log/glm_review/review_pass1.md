@@ -19,10 +19,10 @@
 - CAM++ VoxCeleb ONNX: факты графа, ~28 мс на 1.5 с (Python ORT, 1 поток) → ~3% ядра при hop 1 с; Rust `ort` не измерян.
 - Range/ETag на `/api/v1/prompts/{id}/audio`: `server/src/http_api.rs:410–420`, `server/BENCH.md:56`.
 - Live-слова несут таймстампы: `server/src/engine/mod.rs:2636`, `server/BENCH.md:34` (стриминговая задержка ~0.6 с компенсируется, авторитетные снимки ~260 мс).
-- 1 активный промпт + ≤2 фоновых финализаций: `план работы/server/01-runtime-launchd-config.md:218`, `03-audio-pipeline-commands.md:195`.
-- `audio_unavailable{battery_policy}` в протоколе: `план работы/protocol/03-ws-messages.md:473–522`; шайба stereo / клиент mono: `server/src/ws.rs:457,774`.
-- SDMMC 4-bit: `device_s3/firmware/docs/PINMAP.md:21`; бюджет PSRAM совпадает с `план работы/device_s3/02-audio-pipeline.md:130,153` (unsent 3.84 МБ, pre-roll 128 КБ, ≥2 МБ свободно).
-- BF по умолчанию — `select_mic1`, не формирование луча (`план работы/PLAN.md:248`) → «hub BF» = выбор одного микрофона.
+- 1 активный промпт + ≤2 фоновых финализаций: `plans/server/01-runtime-launchd-config.md:218`, `03-audio-pipeline-commands.md:195`.
+- `audio_unavailable{battery_policy}` в протоколе: `plans/protocol/03-ws-messages.md:473–522`; шайба stereo / клиент mono: `server/src/ws.rs:457,774`.
+- SDMMC 4-bit: `device_s3/firmware/docs/PINMAP.md:21`; бюджет PSRAM совпадает с `plans/device_s3/02-audio-pipeline.md:130,153` (unsent 3.84 МБ, pre-roll 128 КБ, ≥2 МБ свободно).
+- BF по умолчанию — `select_mic1`, не формирование луча (`plans/PLAN.md:248`) → «hub BF» = выбор одного микрофона.
 
 Обязательно проверить на железе/в коде, прежде чем опираться: стресс-бенчмарк шайбы (fps, джиттер аудио, минимум внутренней кучи, p99 записи SD/FAT32, токи/brownout, soak 2–4 ч + 100 циклов сон/пробуждение с push-back); hot-plug TF (CD-пин отсутствует); калибровка B8 (русский язык, реальный микрофон шайбы и Mac, стиль «чтение ↔ диктовка», самозванцы, ТВ-воспроизведение, дистанции 0.3/1/3 м, шум, transferred vs enrolled); parity препроцессинга Rust ↔ WeSpeaker-референс; наличие VAD в сервере (отсутствует); таймстампы в дельтах `preview_only:true`.
 
