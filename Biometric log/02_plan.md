@@ -11,7 +11,7 @@ Principles: repo methodology (`знания/методология.md`): Rust se
 - G1: Owner voiceprint key enrolled online on the puck (live teleprompter, 3 Russian sentences read once) and via the macOS client Voice Lock tab; Windows tab later.
 - G2: Puck stores the key in internal flash (~3 KB); TF card stores all prompt archives (FLAC lossless, Mac layout) and enrollment reference recordings via server push-back; Mac/Windows keep their own reference folders + templates.
 - G3: Segment-wise biometric gating: only owner-verified speech is parsed/typed; foreign speech shows red animation/HUD and is excluded from text; owner speech resumes parsing and turns animation green. Prompts are never aborted by foreign speech.
-- G4: Ambient commands mode (USB): biometric gates start/stop command phrases; idle stranger/owner speech without start phrase causes no screen wake/animation. Button mode: button starts/stops; phrases inactive; same segment-wise gating.
+- G4: Ambient commands mode (USB): biometric gates start/stop command phrases; idle stranger/owner speech without start phrase causes no screen wake/animation. Button mode: press-down wakes screen + starts immediately; short press = toggle, long hold = push-to-talk (stop on release); phrases inactive; same segment-wise gating. On battery: no ambient listening; WoM pick-up pre-warms audio/pre-roll/Wi-Fi with screen off until button press; inactivity sleep.
 - G5: Hub reads puck key at every WS connect and caches for session; missing/corrupt key or no template → fail-open (any voice works), no permanent lock badges.
 - G6: Zero extra work on puck for verification/FLAC coding; hub CPU ONNX (~28 ms/1.5 s window) and ~50–100 MB RSS; puck animations 30 fps baseline (60 fps light micro-animations), verified by stress benchmark.
 - G7: Russian UI/prompts (docs/code English); automatic activation when key exists (settings toggle/delete later TODO).
@@ -37,7 +37,10 @@ Principles: repo methodology (`знания/методология.md`): Rust se
 | B-D3 | Per-device templates for same `owner`: `puck-01`, `mac_mic`, `win_mic` later; hub selects template by prompt source; avoids mic-domain mismatch. |
 | B-D4 | Key read from puck at every WS connect (`hello` → hub `biometric.read` → puck `biometric.key`), cached per session; refresh on reconnect/key change/power transition; lazy fallback before prompt; never on WoM/motion. |
 | B-D5 | Verification is **segment-wise** via sliding windows; word-level filtering by timestamps; foreign speech not parsed; animation green/red per current window; prompt continues. |
-| B-D6 | Ambient commands biometric-gated: owner-only start/stop/auto-enter command phrases; idle stranger/owner-without-command = no screen/animation; button mode commands disabled; stop = button or large timeouts (TODO). |
+| B-D6 | Ambient commands biometric-gated: owner-only start/stop/auto-enter command phrases; idle stranger/owner-without-command = no screen/animation; button mode commands disabled; stop = button gesture or large timeouts (TODO). |
+| B-D15 | **Button gestures:** both gestures start capture immediately on press-down (no lost first words), screen wakes on press-down; short press (< `button_ptt_threshold_ms`, default 600 ms) = toggle (continues until next button press); long hold (≥ threshold) = push-to-talk (stops on release); while toggle-latched, next press stops immediately; both ignore voice command phrases and use identical segment-wise biometric gating. |
+| B-D16 | **Power/wake:** battery default has no ambient listening (`voice_listen_on_battery=false`), mic off in deep sleep, recording only by button; inactivity → screen timeout → deep sleep. WoM significant-motion wake (pick up/turn over, filters bumps/typing) enters PRE_ARMED: warms codec/audio/pre-roll/Wi-Fi, **screen off**, no recording; screen+recording only on button press; timeout (~20 s/no-follow-up) → deep sleep. Touch may wake screen without recording. USB: ambient owner-gated commands; button gesture applicability on USB pending confirmation (proposed: works on USB too). |
+| B-D17 | **Old rule removed:** "button long press ≥2000 ms = local action (screen/mute/sleep), does not cancel recording" (`button_long_press_ms`) is superseded by PTT hold; no sleep/mute action on long press. Canonical plan/protocol clauses referencing it must be updated in B1. |
 | B-D7 | Fail-open when key/template absent or invalid; auto-active when valid key exists; no permanent lock badges; settings toggle/delete later (TODO). |
 | B-D8 | Enrollment online via Wi-Fi with live teleprompter: one connected Russian text of 3 sentences read once; hub does live ASR word alignment, highlights read words/current word, advances sentences; TF not required for enrollment. |
 | B-D9 | Key stored internally in LittleFS `/biometric/owner.vp` (~3 KB); TF card does not hold the key; removing/corrupting TF does not disable lock. |
@@ -262,17 +265,36 @@ In ambient idle (no active prompt): **no** `biometric.state` animations / no scr
 - Prompt audio archive includes all speech (owner+foreign); text only owner-verified segments; stop phrase by owner removed as existing command-stripping logic.
 - Commands gating applies to Mac built-in mic voice commands when enabled: same owner-only start/stop command verification.
 
-### 7.3 Button mode (battery button or button-triggered prompt)
+### 7.3 Button mode: toggle + push-to-talk
 
-- Button press: screen wakes + recording starts immediately (no biometric pre-check, no command parsing). Stop on second button press, or large timeouts/limits (values TODO; existing auto-stop/5-min limit baseline).
-- Voice phrases are not parsed as commands (existing D18): «конец промпта» from anyone does nothing; prompt ends only via button/timeout.
+Button gesture state machine (puck source of truth for timing; hub executes semantic events):
+
+**States:** `BtnIdle` (no prompt) → `BtnPressed` (press-down received, prompt recording active, hold timer running) → `ToggleLatched` (short release, recording continues) or `PttRecording` (threshold crossed, recording while held) → stop on release / next press → `PromptFinalizing`. Large timeouts/limits TODO: existing auto-stop silence/5-min baseline remains a safety stop.
+
+**Transitions:**
+- `BtnIdle + press-down` (debounced 20–50 ms): wake screen locally; **start recording immediately** (pre-roll/P slot; after deep sleep pre_roll=0 as existing); send `button {action:"down", press_id}` to hub → hub starts prompt (`activation:"button"`), no biometric precheck, no command parsing.
+- `BtnPressed + release before button_ptt_threshold_ms` (~600 ms default): puck sends `button {action:"up", press_id, hold_ms, gesture:"toggle"}`; hub keeps prompt recording (toggle latched). Next button press-down (`action:"down"` or `tap`) stops the prompt immediately.
+- `BtnPressed + hold reaches/exceeds threshold`: gesture becomes PTT (no separate message needed; puck marks held state); recording continues while held; on release puck sends `button {action:"up", press_id, hold_ms, gesture:"push_to_talk"}` → hub stops prompt. Holding longer never maps to local sleep/mute (old ≥2000 ms rule removed; see B-D17).
+- `ToggleLatched + any next press-down`: stop prompt immediately (hub stops on `down`/`tap`; subsequent release `up` ignored for stop). This avoids ambiguity if the second press is held.
+- `PttRecording` release ends prompt even if hold was very long (subject only to max-duration/silence safety limits TODO); screen stays during recording/processing as existing.
+
+**Behavior:**
+- Voice command phrases are not parsed in both gestures (existing D18): «конец промпта» from anyone does nothing; only button gesture/timeout stops.
 - During recording segment-wise gating as §7.1: owner → green + parsed; foreign → red + not parsed; owner resumes → green + parsed. If only silence → neutral animation; if foreign speech only → red animation, empty text (status `none`).
 - Button press during processing/archive sync: starts new prompt immediately; hub finalizes previous in background (1 active + ≤2 finalizations), push-back queue handles archives (§9).
+- USB power: ambient owner-gated commands active; button gesture applicability on USB is pending user confirmation — proposed behavior identical toggle/PTT works on USB too (override old "USB button only wakes screen"); if only battery, USB button remains screen-wake-only. Flag `button_talk_on_usb` config placeholder.
 
-### 7.4 Mac client behavior
+### 7.4 Power modes, sleep and WoM wake (battery vs USB)
+
+- **Battery (default):** no ambient listening (`voice_listen_on_battery=false`; mic off in deep sleep; phrases not parsed; hub rejects `capture.start` with `audio_unavailable reason=battery_policy`). Prompts start only by button (toggle/PTT). Inactivity: screen timeout (existing `screen_timeout_s` ~15 s) → screen off; idle/timeout → deep sleep (existing 60 s policy; ensure unsent buffer flushed before sleep per existing rules). PSRAM is lost in deep sleep: pre-roll empty after sleep (`pre_roll_ms=0`), first frames buffered in PSRAM after button wake and sent once WS up (existing).
+- **WoM accelerometer wake (P4b):** significant threshold = "picked up / turned over" (gravity vector change; filters table bumps, typing, small nudges; threshold/blanking tuned on hardware, ~100–150 mg starting point). Wake reason motion → `PRE_ARMED`: codec/audio path up + pre-roll ring filled + Wi-Fi/WS connecting in background, **screen stays OFF**, recording NOT started. Screen + recording start only on button press (press-down). If no button press within `pre_armed_timeout_ms` (~20 s; early back-to-sleep if no follow-up motion/orientation change ~2–3 s), return to deep sleep. Touch may wake screen (without recording) per existing plan; confirm if undesired.
+- **USB:** ambient always-listening commands stream (mic always on), owner-gated biometric start/stop; screen dims/off while listening, lights on owner start phrase/touch/button; never deep sleeps while USB present. Button gesture applicability pending confirmation (§7.3).
+- Old "long press ≥2000 ms = local action screen/mute/sleep" rule is removed everywhere (B-D17); power management uses inactivity/timeouts, not long-press.
+
+### 7.5 Mac client behavior
 - Same segment-wise logic for `mac_mic`: hotkey starts/stops; server filters preview/text to owner words; foreign speech not typed; `biometric.state` drives HUD/menu indicator: green while owner verified, red cross while foreign, neutral idle; owner resumes → green + typing continues. Existing preview delta insertion stays; because foreign words never arrive, no client-side erasing needed; failed/empty handling existing paths. Voice commands on built-in mic owner-gated same as §7.2.
 
-### 7.5 Policy matrix (default fail-open)
+### 7.6 Policy matrix (default fail-open)
 
 | Situation | Behavior |
 |---|---|
@@ -304,6 +326,7 @@ Backward-compatible optional fields/messages within protocol v1; update `пла�
 - `biometric.read` (Server→Puck): `{slot:"owner"}`, request_id.
 - `biometric.key` (Puck→Server): `{present:true, voiceprint:{...}}` or `{present:false}`; invalid → `error` code `voiceprint_invalid` or hub silently fail-open; document response.
 - `biometric.updated` (Puck→Server after key import/replacement while connected): `{voiceprint_id, checksum}` → hub re-issues read.
+- `button` gesture extension (Puck→Server, existing message): `button {action:"down"|"up"|"tap", press_id, hold_ms?, gesture?:"toggle"|"push_to_talk"}`. New button FSM (§7.3): `down` starts prompt from idle (or stops when toggle-latched); `up` with `gesture:"push_to_talk"` stops prompt; `up` with `gesture:"toggle"` latches (keeps recording); `tap` legacy maps to toggle start/stop where applicable. `cancel` is no longer triggered by long press. Update `протокол/03` §1.6a, §3.x, `05-errors-conventions` long-press clause, golden fixtures, C++ codec; hub activation config informs puck of `button_ptt_threshold_ms` (puck is timing source of truth; hub trusts `gesture`/`hold_ms`).
 - `biometric.state` (Server→Puck/Client, live during active prompt): `{prompt_id, state:"owner"|"foreign"|"silent"|"disabled", score?, threshold?, at_ms}`; throttled on change; drives animations/HUD. Not sent in idle ambient.
 - `biometric.result` (Server→Puck/Client, at finalize): `{prompt_id, status:"verified"|"partial"|"none"|"disabled"|"error", owner_ms, foreign_ms, coverage, mean_score, threshold, at_ms}` (puck may ignore numeric fields; Mac HUD uses status).
 - Enrollment teleprompter:
@@ -471,6 +494,10 @@ max_read_seconds = 60
 sentence_match_ratio = 0.8
 highlight_throttle_ms = 100
 
+[button]
+ptt_threshold_ms = 600            # puck local: short < threshold = toggle; >= threshold = push-to-talk
+button_talk_on_usb = true        # proposed/confirm: toggle+PTT also start prompts on USB (overrides old D18)
+
 [archive_card]
 pushback_enabled = true
 sync_all_sources = true           # proposed: Mac/Windows prompts too (TODO confirm)
@@ -488,13 +515,13 @@ Client config: `biometric.enabled=true`, optional threshold override, folder pat
 | # | Scope | Deliverables / DoD |
 |---|---|---|
 | **B0 — Research & decisions (done)** | Benchmark, landscape, compute/rendering/TF push-back analysis, Q&A decisions, this plan | Docs in `Biometric log/`; confirmed decisions in README |
-| **B1 — Contracts** | Protocol messages/fixtures (`biometric.*`, `enroll.*`, `archive.*`, hello capability, `audio.begin` enrollment marker), schemas (`voiceprint.json`, TF layout, sync ledger), error codes, DB migrations, config defaults; update plans `план работы/protocol|server|device_s3|mac-client` + knowledge | Protocol crate + golden fixtures + C++ parity spec; `cargo test`/fmt/clippy green |
+| **B1 — Contracts** | Protocol messages/fixtures (`biometric.*`, `enroll.*`, `archive.*`, hello capability, `audio.begin` enrollment marker, `button` gesture extension), schemas (`voiceprint.json`, TF layout, sync ledger), error codes, DB migrations, config defaults; update canonical plans `план работы/protocol|server|device_s3|mac-client` + knowledge, **removing old `button_long_press_ms` local-action clauses and PRE_ARMED screen-on clause** (B-D16/B-D17) | Protocol crate + golden fixtures + C++ parity spec; `cargo test`/fmt/clippy green |
 | **B2 — Hub biometric core** | Model manifest/download; Rust fbank+CMVN parity tests; `ort` embedder + Mock; template/centroid/checksum; repository; CLI `biometric analyze/verify/show/model`; HTTP voiceprints/config/verify/reference; tests | Unit/integration tests; parity vectors (Python reference); measured Rust RSS/latency recorded |
-| **B3 — Hub runtime gating** | SegmentGate integration into prompt audio/ASR words; filtered preview/final text; `biometric.state`/`biometric.result`; commands gate in commands FSM (owner-only start/stop/auto_enter); ambient vs button semantics; DB statuses; fail-open matrix; tests incl. mixed-speaker fixtures | Existing 93 server tests green + new; mock-flow: owner words only, foreign filtered, animation state events, owner start/stop accepted, foreign start ignored (no prompt/state), foreign stop ignored, button phrases ignored |
+| **B3 — Hub runtime gating** | SegmentGate integration into prompt audio/ASR words; filtered preview/final text; `biometric.state`/`biometric.result`; commands gate in commands FSM (owner-only start/stop/auto_enter); ambient vs button semantics; **button FSM for toggle/PTT events (`down`/`up` gesture, latch, stop-on-next-press)**; DB statuses; fail-open matrix; tests incl. mixed-speaker fixtures | Existing 93 server tests green + new; mock-flow: owner words only, foreign filtered, animation state events, owner start/stop accepted, foreign start ignored (no prompt/state), foreign stop ignored, button phrases ignored; button tests: short press latches toggle until next press, long hold releases→PTT stop, both start on down, toggle-latched next press stops, no long-press cancel |
 | **B4 — Hub enrollment teleprompter** | EnrollmentService online WS session; live ASR alignment/fuzzy matcher/progress; embedding finish; reference storage; voiceprint creation; `enroll.*` messages; HTTP upload fallback; tests (fixture speech vs expected sentences, pacing, misreads, manual finish) | Tests green; e2e mock enrollment returns valid key; reference file stored |
 | **B5 — Hub push-back queue** | `puck_deliveries` table/queue; pending notification; HTTP Range/ETag downloads; ack handling; retention rule; immediate-next-prompt and reconnect scenarios; tests | Tests: queue created at finalize/enrollment; ack idempotent; range resume; retention; concurrency with active prompt; MockPuck downloads FLAC and verifies sha |
 | **B6 — macOS client Voice Lock** | Russian tab, teleprompter enrollment via WS (`enroll.*`), local folder, test/delete/re-enroll/reveal, HUD red/green indicator from `biometric.state`, owner-filtered preview already server-side; restore template to hub; tests + build | Existing 101 client tests + new green; `npm run build`; live integration with server/model (fixtures) |
-| **B7 — Puck firmware** | Preceded by P0/P1 hardware gate + **stress benchmark** (§10.1). `puck_biometric` + `puck_archive` components; internal key store/import; enrollment teleprompter UI (Cyrillic, highlighting); green/red animation + red-cross overlay; WS handlers (`biometric.read/key/updated/state/result`, `enroll.*`, `archive.pending/ack`); TF mount, Range download/write/sha/ledger/transcriptions; power/card handling; host tests + on-device checklist | Host tests + on-device: key persists reboot/sleep; teleprompter highlight playback; animations ≥30 fps in stress benchmark no audio drops; push-back writes FLAC+transcriptions; card absent/full retry; no regressions |
+| **B7 — Puck firmware** | Preceded by P0/P1 hardware gate + **stress benchmark** (§10.1). `puck_biometric` + `puck_archive` components; internal key store/import; enrollment teleprompter UI (Cyrillic, highlighting); green/red animation + red-cross overlay; WS handlers (`biometric.read/key/updated/state/result`, `enroll.*`, `archive.pending/ack`); TF mount, Range download/write/sha/ledger/transcriptions; **button gesture FSM (press-down start, toggle latch / PTT release stop, threshold config) and power/wake updates (battery no ambient, WoM PRE_ARMED screen-off, PRE_ARMED timeout, wake→button)**; host tests + on-device checklist | Host tests + on-device: key persists reboot/sleep; teleprompter highlight playback; animations ≥30 fps in stress benchmark no audio drops; push-back writes FLAC+transcriptions; card absent/full retry; button toggle/PTT gestures verified (threshold ~600 ms, no lost first words); WoM pick-up wakes pre-armed with screen off until button; battery no ambient capture; no regressions |
 | **B8 — Calibration & polish** | Real owner/impostor/noise/distance calibration per device; threshold update; mixed-speech test tuning; docs/knowledge/memory; Windows parity contract ready; TODOs reviewed | Calibration table; defaults finalized; docs updated |
 
 Dependencies: B1→B2→B3→B4→B5; B6 can start against mock endpoints after B1/B4 contracts; B7 after firmware base P0–P4 and stress benchmark; B8 after real devices.
@@ -516,7 +543,8 @@ Dependencies: B1→B2→B3→B4→B5; B6 can start against mock endpoints after 
 ### Server integration (mock flows + real model tests optional)
 - Puck ambient: owner «начало промпта» → prompt starts, green state; foreign chatter → red state, no words; owner resumes → green, words appended; owner «конец промпта» stops; foreign «конец промпта» ignored.
 - Puck ambient idle: foreign «начало промпта» → no prompt, no screen wake/state event; owner speech without start phrase → no prompt/state.
-- Button mode: button start → recording; foreign speech only → red, empty text/status none; phrases ignored; owner speech parses.
+- Button mode: press-down starts recording; short release latches toggle (continues to next press); long hold (≥threshold) is PTT and stops on release; toggle-latched next press stops; phrases ignored; foreign speech only → red, empty text/status none; owner speech parses.
+- Power/wake: battery mode rejects capture/commands (`battery_policy`), prompts only by button; WoM/pre-arm wakes with screen off/no recording; screen/record on button press; timeout returns deep sleep; USB ambient unaffected.
 - Mac mic: hotkey prompt mixed-speaker fixture → preview contains only owner words; `biometric.state` events; commands owner-gated.
 - Enrollment: mock ASR alignment fixture drives progress events; finish returns valid key; reference stored/queued.
 - Push-back: finalize enqueues; MockPuck downloads with Range, verifies sha, acks; ack idempotent; pause during new prompt; reconnect resumes; retention holds until ack.
@@ -529,11 +557,11 @@ Dependencies: B1→B2→B3→B4→B5; B6 can start against mock endpoints after 
 
 ### Puck host/on-device tests
 - Host C++: JSON codecs vs fixtures, KeyValidator/import atomic logic, TeleprompterModel highlighting, EnrollmentSession state, AnimationState transitions, ArchiveSyncManager state, ledger, WAV/FLAC byte writing (FLAC opaque write only), transcriptions append.
-- On-device: key persist across reboot/sleep, key read over WS, enroll teleprompter highlight with real hub, green/red animation + red cross visible, TF mount/download Range/sha/ledger/transcriptions, card absent/full/removal during write, immediate new prompt while old download active, stress FPS/no dropped audio, power draw.
+- On-device: key persist across reboot/sleep, key read over WS, enroll teleprompter highlight with real hub, green/red animation + red cross visible, TF mount/download Range/sha/ledger/transcriptions, card absent/full/removal during write, immediate new prompt while old download active, button toggle/PTT gestures (no lost first words, threshold, next-press stop), battery no ambient + WoM PRE_ARMED screen off then button wake, stress FPS/no dropped audio, power draw.
 
 ### Acceptance criteria
 1. Ambient: owner-only start/stop works; foreign command/chat/idle owner speech causes no screen wake/prompt/animation; during prompt foreign speech not parsed + red animation; owner resumes → green + parsing; full audio archived; text only owner segments.
-2. Button: press starts immediately; stop only by second press/large timeout (baseline); phrases ignored; same segment gating.
+2. Button: press-down starts immediately; short press = toggle until next press; long press = PTT stop on release; no local sleep/mute action on long press; phrases ignored; same segment gating. Battery: no ambient; WoM pre-arm wakes audio/Wi-Fi with screen off, screen+record only on button press.
 3. Enrollment: puck teleprompter 3 Russian sentences read once with word highlighting; finish produces key stored internally; TF optional; reference queued to card.
 4. Mac tab: teleprompter enroll, folder, test/delete; segment-wise indicator; owner-filtered preview/text; commands owner-gated.
 5. Key read at every connect; no key/invalid → fail-open works any voice, no permanent badges.
@@ -561,8 +589,9 @@ Dependencies: B1→B2→B3→B4→B5; B6 can start against mock endpoints after 
 
 ## 16. TODOs / out of scope
 
-- Button-mode large stop timeouts/auto-stop values (decide later).
+- Button-mode large stop timeouts/auto-stop values (decide later); `button_ptt_threshold_ms` default ~600 ms to tune on hardware; confirm whether button toggle/PTT works on USB (`button_talk_on_usb`, proposed yes) or only on battery; old long-press local action removed.
 - Puck settings screen: enable/disable lock, delete key (requires re-enroll); lock indicator icon/brief first-power notice design.
+- WoM threshold/blanking tuning on hardware; PRE_ARMED timeout/no-follow-up tuning; confirm screen stays off during PRE_ARMED (new clarification overriding older "screen on immediately" clause); confirm touch-wake screen behavior on battery (should touch wake screen without recording, or only button?).
 - Live ticker ("бегущая строка") on puck during dictation — future UI addition using filtered preview text.
 - Threshold calibration UI; fail-closed config semantics.
 - Windows client Voice Lock tab/folder/enrollment (later; contract defined).

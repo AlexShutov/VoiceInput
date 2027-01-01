@@ -23,7 +23,7 @@ Voice Lock is **feasible with low resource cost**. A text-independent speaker-ve
 | Q1 | **Enrollment/archive medium: TF/microSD card** in the board's TF slot (SDMMC 4-bit, `/sdcard`). No USB-A flash drive / USB-C OTG host support. |
 | Q2 | **Verification is segment-wise, not whole-prompt rejection.** Prompt recording runs until its stop condition; sliding windows classify speech as owner or not. Only owner-verified segments are parsed into text/preview/ticker. Foreign speech is not parsed and shows a red animation; when the owner speaks again the animation turns green and parsing resumes. |
 | Q2a | **Ambient/USB commands mode:** biometric is the lock for the command phrases. In idle, foreign speech and owner speech without «начало промпта» do nothing (screen stays off, no animation). Owner says «начало промпта» → screen on, green animation, prompt starts. During the prompt: owner → green + parse; foreign → red + not parsed; owner resumes → green + parse. «Конец промпта» stops the prompt **only when spoken by the owner**; foreign stop phrase is ignored. |
-| Q2b | **Button mode:** button press wakes the screen and starts recording immediately; stops on second button press or large timeouts (exact timeout values → TODO). Voice phrases/commands are not parsed in this mode, so «конец промпта» works from nobody. During recording the same segment-wise green/red gating applies. |
+| Q2b | **Button mode (updated by Q10):** button press-down wakes the screen and starts recording immediately (does not wait for release, so no first words are lost); gestures: **short press (< threshold) = toggle** — recording continues after release until the next button press; **long press (≥ threshold) = push-to-talk** — recording continues while held and stops on release. Threshold `button_ptt_threshold_ms` (default ~600 ms, tunable). Voice phrases/commands are not parsed in either gesture, so «конец промпта» works from nobody. During recording the same segment-wise green/red gating applies. Old rule "long press ≥2000 ms = local sleep/mute action" is removed (it came from earlier planning docs, not from the user; in button recording a long hold is PTT). |
 | Q2c | Prompts are **never aborted** because of a foreign voice; recording continues to its stop condition and full audio is archived. Text contains only owner-verified segments. |
 | Q3 | **Fail-open**: missing/corrupt key or no valid voiceprint → puck works on any voice (commands/button normally, no permanent “not bound” lock badges). A brief lock/notice may appear on first power-on/wake; small icon — UI decision later. |
 | Q4 | **Enrollment is one connected Russian text of 3 sentences read once**, not repeated takes. The puck screen is a **teleprompter**: text is shown sentence by sentence; live TinyASR words are aligned to the expected words; read words are highlighted darker; current word highlighted; next sentence appears when the current one is confidently read (word matching via normalization + fuzzy alignment/Levenshtein). |
@@ -34,6 +34,8 @@ Voice Lock is **feasible with low resource cost**. A text-independent speaker-ve
 | Q7 | **Automatically active if a valid key exists** (no extra on/off switch for now). Later settings screen will allow enable/disable/delete key (then re-enroll). |
 | Q8 | **UI and prompts are Russian** (puck screen, teleprompter text, hints, Voice Lock tab). Docs/code remain English. English UI is a later addition. |
 | Q9 | **Mac client behaves segment-wise like the puck**: hotkey/command starts prompt; sliding windows decide segments; owner text is typed live, foreign speech is not typed and shows a red indicator/HUD/status, owner resumes → green + typing continues. Voice commands on the built-in mic are owner-gated too. |
+| Q10 | **Button gestures:** short press toggle + long press push-to-talk coexist on the same BOOT button; both start capture immediately on press-down; toggle stops on next press, PTT stops on release; large timeouts remain TODO. Biometric segment gating identical in both. |
+| Q11 | **Power modes / wake:** on **battery** there is no ambient always-listening by default (`voice_listen_on_battery=false`): microphone is off while sleeping, recording starts only by button (toggle/PTT), voice phrases are not parsed. Inactivity → screen timeout → deep sleep. **WoM accelerometer** wake uses a significant threshold (pick up / turn over; filters table bumps/typing): it pre-warms system/audio codec/pre-roll ring/Wi-Fi (PRE_ARMED) **without turning the screen on and without starting recording**; the screen lights and recording starts only when the button is pressed; if not pressed within timeout (~20 s, shorter no-follow-up check) → back to deep sleep. Touch may wake screen without recording (existing plan). On **USB**: ambient always-listening commands (owner-gated biometric phrases). USB button applicability of toggle/PTT is pending confirmation (proposed: button works always too). |
 
 ### Measured on this MacBook (M1 Pro, 2026-01-01)
 
@@ -53,7 +55,7 @@ Voice Lock is **feasible with low resource cost**. A text-independent speaker-ve
 
 ### TODOs (explicitly deferred)
 
-1. Button-mode large stop timeouts (auto-stop duration/limit values) — decide later; for now existing auto-stop/5-min limit applies as baseline.
+1. Button-mode large stop timeouts (auto-stop duration/limit values) — decide later; for now existing auto-stop/5-min limit applies as baseline. `button_ptt_threshold_ms` default ~600 ms (tunable on hardware). Old "long press ≥2000 ms = local action" rule is removed.
 2. Puck settings screen with enable/disable biometric lock, delete key → requires re-enrollment; also key deletion flow.
 3. Lock/bound indicator icon and brief first-power/wake notice — UI design later.
 4. Live ticker ("бегущая строка") on puck during dictation — future firmware UI addition (server already sends preview text; design later).
@@ -66,7 +68,8 @@ Voice Lock is **feasible with low resource cost**. A text-independent speaker-ve
 
 ## Remaining assumptions (proposed defaults; tell us if any should change)
 
-- Threshold: cosine `0.40`, reject margin `0.05`, window 1500 ms, hop 1000 ms, min speech 600 ms; tune per device in B6. For live preview, verified words are emitted with ~1.5 s verification delay (window buffering); configurable.
+- Threshold: cosine `0.40`, reject margin `0.05`, window 1500 ms, hop 1000 ms, min speech 600 ms; tune per device in B8. For live preview, verified words are emitted with ~1.5 s verification delay (window buffering); configurable.
+- Button gesture threshold: short < `button_ptt_threshold_ms` (600 ms default) = toggle; long ≥ threshold = push-to-talk; power-source applicability on USB pending confirmation.
 - Enrollment text: 3 Russian sentences (~25–30 s read); word highlight progress requires hub online; hub ASR uses existing TinyASR live stream/word timestamps.
 - Reference recording of enrollment is stored on hub (`$DATA/biometric/enroll/...`) and queued to TF card `/voiceinput/biometric/ref/<voiceprint_id>/`.
 - Local Mac/Windows template folders keep reference audio + `voiceprint.json`; hub registry is canonical for hub-side matching; local folder can restore hub registry if lost.
