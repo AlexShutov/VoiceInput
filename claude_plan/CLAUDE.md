@@ -5,14 +5,14 @@ Read this first. It fixes the code-grounding rule and the output format.
 ## 1. macOS app analysis — ONLY from actual source code pulled from GitHub
 
 - Repository: **https://github.com/AlexShutov/VoiceInput.git**, branch `main`.
-- Before any analysis of the macOS app or claims about current code, **obtain the current repository source**:
+- Before any analysis of the macOS app or claims about current code, **obtain the current HEAD snapshot of the repository** (shallow clone; history is not needed):
   ```bash
-  git clone https://github.com/AlexShutov/VoiceInput.git ./voiceinput-repo
-  # or, if already cloned:
-  git -C ./voiceinput-repo fetch origin main && git -C ./voiceinput-repo checkout main && git -C ./voiceinput-repo pull --ff-only origin main
+  git clone --depth 1 --branch main --single-branch https://github.com/AlexShutov/VoiceInput.git ./voiceinput-repo
+  # if the snapshot already exists, use it as-is after verifying main is current; avoid fetching full history:
+  git -C ./voiceinput-repo fetch --depth 1 origin main && git -C ./voiceinput-repo reset --hard FETCH_HEAD
   git -C ./voiceinput-repo rev-parse HEAD   # record this SHA in the report
   ```
-  If GitHub is unreachable or access is denied, record that limitation and mark conclusions "not confirmed by code". **Do not invent** files, functions, behavior or bugs from memory.
+  **Analyze the current HEAD snapshot only.** Do NOT inspect commit history, commit messages, diffs, blame, reflog, branches or GitHub commit/history pages (`git log`, `git show`, `git diff <sha>`, `git blame` etc. are out of scope); do not comment on any changes between commits. If GitHub is unreachable or access is denied, record that limitation and mark conclusions "not confirmed by code". **Do not invent** files, functions, behavior or bugs from memory.
 - Inspect real files in the clone: `mac-client/` (`src-tauri/src/*.rs`, `src/main.ts`, `index.html`, `package.json`, tests, `tauri.conf.json`), plus `server/src/`, `protocol/rust/voiceinput-protocol/src/`, `device_s3/`, `windows-client/` where relevant. Open files and check lines; do not rely only on names.
 - Back every claim about a bug/behavior/plan mismatch with `file:line` (or an exact code quote) from the clone at the pinned SHA. Separate **confirmed by code** / **confirmed by plan** / **assumption to verify**.
 - Look specifically for bugs and mismatches: logic/state/protocol/timing errors, races, leaks/blocking, wrong messages/fields, Mac-code vs plan/server differences, regressions, missing checks; give concrete fixes and tests. Do not merely restate the plan.
@@ -27,7 +27,7 @@ Read in this order (fall back to `claude_plan/full_plan/` if paths differ in the
 4. `claude_plan/full_plan/` — full copies of canonical component plans (`biometric/`, `protocol/`, `server/`, `device_s3/`, `mac-client/`, `windows-client/`, `PLAN.md`).
 6. Current versions of the same plans and actual code in the repository clone (may be newer than the snapshot).
 
-**Target product language:** English everywhere — UI labels, voice prompts, enrollment sentences, confirmation phrases, assistant text, default ASR language `en` (`allowed_languages: ["en"]` in MVP). Existing code may still contain legacy localization strings pending migration; if plan and code disagree, report it as a mismatch.
+**Target product language:** English everywhere — UI labels, voice prompts, enrollment sentences, confirmation phrases, assistant text, default ASR language `en` (`allowed_languages: ["en"]` in MVP). Some existing code strings may not yet match the English target; report mismatches as findings.
 
 ## 3. Where to write results
 

@@ -25,7 +25,7 @@
 
 ## Ключевые решения (ADR)
 
-- **D1** TinyASR `en-ru-uk`, CPU-only; Whisper/GigaAM-v4 — не основной (GigaAM — опция позже).
+- **D1** TinyASR `en-ru-uk`, CPU-only; Whisper/альтернативная ASR-модель — не основной (опция позже).
 - **D2** Собственный Rust-бинарник сервера со встроенным крейтом `tinyasr`, не whisper-server.
 - **D3** Хаб — MacBook M1 Pro, не Mac Studio и не Pi.
 - **D4** Захват встроенного микрофона Mac/Windows делает клиент, не сервер (TCC/права у .app-клиента).
@@ -39,7 +39,7 @@
 
 ## Этапы
 
-M0 протокол и окружение → M1 сервер-каркас → M2 сервер ASR и команды → M3 mac-клиент → M4 шайба → M5 windows-клиент → M6 надёжность и приёмка → M7 (вне MVP) Pi 5 Room Audio Hub, GigaAM-v4, TLS/paired discovery.
+M0 протокол и окружение → M1 сервер-каркас → M2 сервер ASR и команды → M3 mac-клиент → M4 шайба → M5 windows-клиент → M6 надёжность и приёмка → M7 (вне MVP) Pi 5 Room Audio Hub, альтернативная ASR-модель, TLS/paired discovery.
 
 ## Функциональные инварианты
 

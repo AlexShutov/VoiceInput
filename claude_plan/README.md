@@ -11,13 +11,12 @@ Snapshot of the VoiceInput plan as of 2027-01-01, after the puck UI update (thre
 | `FULL_PLAN.md` | Consolidated English core plan snapshot (general plan, Voice Lock, three-screen puck UI, protocol, hub, Windows summary, open blockers). Single-file upload for chat; full copies are in `full_plan/`. |
 | `PUCK_UI_SPEC_EN.md` | Authoritative English spec for the three puck screens, geometry/colors/animation budget, data contracts, file layout and host tests. |
 | `full_plan/` | Full copies of canonical component plans at 2027-01-01: `PLAN.md`, `biometric/{README,02,03,04}.md`, `protocol/01–05 + PLAN`, `server/01–06 + PLAN`, `device_s3/01–08 + PLAN`, `mac-client/01–04 + PLAN`, `windows-client/01–05 + PLAN`. |
-| `SELF_REVIEW.md` | Our second-pass whole-plan analysis after the new puck UI/receiver requirements: changes made, contradictions fixed, remaining questions for Claude. |
 | `CLAUDE_REVIEW.md` | **Created by Claude:** full architecture/code review report with fixes (plus `## CLAUDE ARCHITECT REVIEW` appended to `FULL_PLAN.md`). |
 
 ## Quick start for Claude
 
 1. Read `CLAUDE.md` and `README.md`.
-2. Clone/update **https://github.com/AlexShutov/VoiceInput.git** (`main`), pin the commit SHA — never start Mac code/bug analysis without it.
+2. Shallow-clone the current HEAD snapshot of **https://github.com/AlexShutov/VoiceInput.git** (`main`, `--depth 1`), pin the commit SHA, and analyze only that snapshot — do not inspect commit history or diffs. Never start Mac code/bug analysis without the snapshot.
 3. Read `FULL_PLAN.md` and `PUCK_UI_SPEC_EN.md`; consult files in `full_plan/` for details (`device_s3/04-ui-touch-zones.md`, `biometric/`, `protocol/03`, `server/04`).
 4. Execute the task from `CLAUDE_PROMPT.md`; write results to `CLAUDE_REVIEW.md` (+ section in `FULL_PLAN.md`); for the UI task create files in `device_s3/firmware/components/ui_common/...` of the repository clone.
 
