@@ -1,5 +1,7 @@
 # 01 — Research Report: Owner-Voice Biometric Lock ("Voice Lock") for VoiceInput
 
+> **Revision note 2027-01-01:** this research report is the original research/benchmark pass; later decisions supersede parts of it: per-device keys only (no Mac→puck key transfer; §13 transfer analysis obsolete), internal NVS blob `biometric.key` (not LittleFS), lock enforcing immediately after enrollment (advisory optional diagnostic only), dual archive storage (Mac archive default/full; optional puck TF archive only on LCD-1.85B with ready card enabled in puck settings; AMOLED-1.75C has no TF slot), two puck variants/flavors (see `04_puck_variants_and_archive_strategy.md`), per-device delete (no global unenroll), USB button priority. See consolidated `02_plan.md` and `README.md` for authoritative decisions.
+
 Date: 2027-01-01 (revised after design Q&A). Status: research findings, no production code.
 Target system: VoiceInput monorepo (Rust hub server on MacBook Pro M1 Pro 16 GB, Tauri 2 macOS client, Tauri 2 Windows client planned, ESP32-S3 Waveshare ESP32-S3-Touch-LCD-1.85B puck).
 

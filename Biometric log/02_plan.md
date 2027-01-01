@@ -1,32 +1,31 @@
-# 02 — Implementation Plan: VoiceInput Biometric Lock ("Voice Lock")
+# 02 — Implementation Plan: VoiceInput Biometric Lock ("Voice Lock") — consolidated revision 2027-01-01
 
-Date: 2027-01-01 (revised after design Q&A). Status: proposed plan for external review (GLM 5.4) before implementation; no code yet. Companion: [`01_research_report.md`](01_research_report.md).
-Principles: repo methodology (`знания/методология.md`): Rust server/clients (idiomatic traits/composition, no god-objects), C++17 + explicit GoF patterns for puck firmware; protocol changes via `protocol/` crate + `план работы/protocol/`; plans/knowledge updated before/with code; `cargo fmt/clippy` and tests mandatory.
+Status: consolidated plan after GLM architecture review + user decisions + AMOLED puck variant. No production code yet.
+Companions: [`README.md`](README.md) (decision summary/TODOs), [`04_puck_variants_and_archive_strategy.md`](04_puck_variants_and_archive_strategy.md) (dual archive strategy, `archive_storage` capability, firmware flavor layout, conflict audit), [`03_settings_ui_analysis.md`](03_settings_ui_analysis.md) (settings UI redesign), [`01_research_report.md`](01_research_report.md) (research/benchmarks; revision note).
+Principles: Rust server/clients idiomatic traits/composition, no god-objects; puck firmware C++17 + explicit GoF patterns; protocol changes via `protocol/` crate + `план работы/protocol/`; plans/knowledge updated before code; tests + fmt/clippy mandatory.
 
 ---
 
 ## 1. Goals and non-goals
 
 ### Goals
-- G1: Owner voiceprint key enrolled online on the puck (live teleprompter, 3 Russian sentences read once) and via the macOS client Voice Lock tab; Windows tab later.
-- G2: Puck stores the key in internal flash (~3 KB); TF card stores all prompt archives (FLAC lossless, Mac layout) and enrollment reference recordings via server push-back; Mac/Windows keep their own reference folders + templates.
-- G3: Segment-wise biometric gating: only owner-verified speech is parsed/typed; foreign speech shows red animation/HUD and is excluded from text; owner speech resumes parsing and turns animation green. Prompts are never aborted by foreign speech.
-- G4: Ambient commands mode (USB): biometric gates start/stop command phrases; idle stranger/owner speech without start phrase causes no screen wake/animation. Button mode: press-down wakes screen + starts immediately; short press = toggle, long hold = push-to-talk (stop on release); phrases inactive; same segment-wise gating. On battery: no ambient listening; WoM pick-up pre-warms audio/pre-roll/Wi-Fi with screen off until button press; inactivity sleep.
-- G5: Hub reads puck key at every WS connect and caches for session; missing/corrupt key or no template → fail-open (any voice works), no permanent lock badges.
-- G6: Zero extra work on puck for verification/FLAC coding; hub CPU ONNX (~28 ms/1.5 s window) and ~50–100 MB RSS; puck animations 30 fps baseline (60 fps light micro-animations), verified by stress benchmark.
-- G7: Russian UI/prompts (docs/code English); automatic activation when key exists (settings toggle/delete later TODO).
-- G8: Key transfer/provisioning: enroll once on MacBook, transfer voiceprint vector to puck/other device with confirmation and no text re-reading; provenance/quality safeguards; optional short verification/adaptation.
-- G9: Settings/config UI redesigned in macOS System Settings style (see `03_settings_ui_analysis.md`), including Voice Lock and key-transfer controls.
+- G1: Owner voiceprint enrolled online on puck (live teleprompter, 3 Russian sentences read once) and via macOS client Voice Lock pane; Windows later.
+- G2: *Per-device* templates only: Mac voiceprint for Mac mic, puck voiceprint for puck mic (self-contained NVS key on puck, portable to another hub/Windows), Windows later for its mic. No cross-device/hub-to-puck key transfer.
+- G3: Segment-wise biometric gating: only owner-verified words parsed; foreign speech shows red animation/HUD and is excluded; owner resumes → green + parsing; prompts never aborted by foreign speech; full audio archived.
+- G4: Ambient USB commands owner-gated (start/stop/auto-enter exact-span); idle stranger/owner without start phrase = no screen/animation. Button: press-down wakes screen + starts immediately; short press toggle, long hold push-to-talk; gestures work on battery and USB; physical button has priority over phrases. Battery: no ambient; WoM pick-up pre-arms audio/pre-roll/Wi-Fi with screen off until button.
+- G5: Lock is fail-open and silent (no permanent badges) when no key/template or error; explicit `biometric.lock` state + brief notice + repair hint. After valid enrollment/enable lock runs **enforcing immediately**; no default advisory phase.
+- G6: Hub CPU ONNX (~28 ms/1.5 s window, ~50–100 MB RSS added, no GPU); puck animations 30 fps baseline, 60 fps light micro-animations (dark UI on AMOLED, measured stress benchmark).
+- G7: Russian product UI/prompts; docs/code English.
+- G8: Settings UI redesign (macOS System Settings style) includes Voice Lock + Archive storage controls (U1).
+- G9: Archive storage dual strategy: Mac archive default/full; optional puck TF archive on LCD-1.85B only when card ready and user enables it in puck settings (new capability field + dialog); AMOLED-1.75C always Mac archive; connecting a puck never copies the entire archive automatically.
+- G10: One firmware repository with two flavor folders (LCD-1.85B and AMOLED-1.75C), shared C++17 core + board adapters + per-flavor archive storage strategy.
 
-### Non-goals (first version)
-- Whole-prompt rejection (replaced by segment-wise gating).
-- Replay/voice-cloning anti-spoofing, random challenge (later).
-- Multiple owner profiles / identification (schema reserves fields).
-- Windows client implementation (contract defined).
-- Literal USB-A flash drive via USB-C OTG (TF card is the medium).
-- Offline TF-card enrollment without teleprompter (optional fallback later).
-- Puck settings screen with enable/disable/delete key (TODO), lock indicator icon design (TODO), live ticker on puck (TODO), button stop timeout tuning (TODO).
-- On-device neural matching, template encryption.
+### Non-goals (v1)
+- Replay/voice-cloning anti-spoofing, random challenge, multi-profile identification, Windows client implementation (contract defined).
+- Cross-device key transfer (removed), one-phrase adaptation, automatic restore from client folder, global unenroll.
+- Default advisory/calibration-only gate; advisory remains only an optional diagnostic toggle.
+- Literal USB-A flash drive via USB-C OTG on LCD board; TF storage on AMOLED (hardware absent).
+- On-device neural inference, template encryption, uniform preemptive VAD (energy + ASR timestamps only).
 
 ---
 
@@ -34,27 +33,26 @@ Principles: repo methodology (`знания/методология.md`): Rust se
 
 | ID | Decision |
 |---|---|
-| B-D1 | Verification runs centrally in the MacBook hub server; devices store templates/reference audio, render UI and do push-back storage. |
-| B-D2 | Model: WeSpeaker CAM++ VoxCeleb 512-d ONNX (7,236,516 params, 29.3 MB, Apache-2.0), pinned by SHA-256; Rust `ort` CPU, single worker; fbank80+CMVN; cosine score. |
-| B-D3 | Per-device templates for same `owner`: `puck-01`, `mac_mic`, `win_mic` later; hub selects template by prompt source; avoids mic-domain mismatch. |
-| B-D4 | Key read from puck at every WS connect (`hello` → hub `biometric.read` → puck `biometric.key`), cached per session; refresh on reconnect/key change/power transition; lazy fallback before prompt; never on WoM/motion. |
-| B-D5 | Verification is **segment-wise** via sliding windows; word-level filtering by timestamps; foreign speech not parsed; animation green/red per current window; prompt continues. |
-| B-D6 | Ambient commands biometric-gated: owner-only start/stop/auto-enter command phrases; idle stranger/owner-without-command = no screen/animation; button mode commands disabled; stop = button gesture or large timeouts (TODO). |
-| B-D15 | **Button gestures:** both gestures start capture immediately on press-down (no lost first words), screen wakes on press-down; short press (< `button_ptt_threshold_ms`, default 600 ms) = toggle (continues until next button press); long hold (≥ threshold) = push-to-talk (stops on release); while toggle-latched, next press stops immediately; both ignore voice command phrases and use identical segment-wise biometric gating. |
-| B-D16 | **Power/wake:** battery default has no ambient listening (`voice_listen_on_battery=false`), mic off in deep sleep, recording only by button; inactivity → screen timeout → deep sleep. WoM significant-motion wake (pick up/turn over, filters bumps/typing) enters PRE_ARMED: warms codec/audio/pre-roll/Wi-Fi, **screen off**, no recording; screen+recording only on button press; timeout (~20 s/no-follow-up) → deep sleep. Touch may wake screen without recording. USB: ambient owner-gated commands; button gesture applicability on USB pending confirmation (proposed: works on USB too). |
-| B-D17 | **Old rule removed:** "button long press ≥2000 ms = local action (screen/mute/sleep), does not cancel recording" (`button_long_press_ms`) is superseded by PTT hold; no sleep/mute action on long press. Canonical plan/protocol clauses referencing it must be updated in B1. |
-| B-D18 | **Verification location:** hub server (MacBook) runs CAM++ inference/policy for all sources; Mac client = Voice Lock UI/control/enrollment/transfer/HUD/local folder (clarified per user; optional client-local inference later only if ever needed). |
-| B-D19 | **Voiceprint key transfer:** enroll once; transfer the 512-d vector (~3 KB `voiceprint.json`) to another device (puck/Windows/another Mac) over authenticated WS/HTTP with target confirmation; no re-reading of enrollment text. Trigger from Mac Voice Lock tab («Перенести голос на шайбу») and/or puck menu; optional auto-offer at connect when target has no key. Target stores key internally (puck) or local folder (clients); hub creates linked per-source template (`origin:"transferred"`, `parent_voiceprint_id`, `transferred_from`, provenance); model/version/sha/dim/checksum must match; overwrite requires confirmation; target busy/offline handling via queue/retry. |
-| B-D20 | **Transfer quality safeguards:** transferred templates flagged; per-template threshold; optional short post-transfer verification (one phrase ~5–8 s, score shown) and optional one-phrase adaptation (one ~8–10 s sentence → target-domain adapted template) — never a mandatory 3-sentence teleprompter re-read; full enrollment remains fallback; hardware calibration experiment in B8 compares transferred vs same-device template FRR/FAR. |
-| B-D21 | **Settings/config UI redesign:** rewrite config UI in macOS System Settings style (sidebar navigation with grouped sections/icons, grouped rounded cards, label-left/control-right rows, native-feeling controls, dark/light, Russian UI; no buttons-as-tabs). Research/comparison/task list in [`03_settings_ui_analysis.md`](03_settings_ui_analysis.md); recommended: Tauri restyle of existing settings window + optional SwiftUI prototype gate for native server settings app. |
-| B-D7 | Fail-open when key/template absent or invalid; auto-active when valid key exists; no permanent lock badges; settings toggle/delete later (TODO). |
-| B-D8 | Enrollment online via Wi-Fi with live teleprompter: one connected Russian text of 3 sentences read once; hub does live ASR word alignment, highlights read words/current word, advances sentences; TF not required for enrollment. |
-| B-D9 | Key stored internally in LittleFS `/biometric/owner.vp` (~3 KB); TF card does not hold the key; removing/corrupting TF does not disable lock. |
-| B-D10 | TF card = archive of all finalized prompts (FLAC lossless, Mac layout by date + daily transcriptions.txt) + enrollment reference `/voiceinput/biometric/ref/<voiceprint_id>/`; delivered by server push-back queue after finalization. |
-| B-D11 | FLAC lossless on card (bit-exact PCM; quality identical to WAV; 60 s≈2 MB, 5 min≈9–10 MB); no FLAC encode/decode on puck. |
-| B-D12 | Push-back safe alongside immediate next prompt: audio uplink prioritized; archive download in separate low-prio task, paused/throttled during active prompt, Range resume, sha/ack, ledger idempotency, queue on hub until delivered. |
-| B-D13 | Mac client same segment-wise behavior + Voice Lock tab (teleprompter enroll, folder, test, delete, reveal); hub filters preview/text centrally; client shows red/green indicator/HUD; built-in-mic commands owner-gated. |
-| B-D14 | UI/prompts Russian; docs/code English. Threshold placeholders: threshold 0.40, margin 0.05, window 1500 ms, hop 1000 ms, min speech 600 ms (calibrate in B8). |
+| B-D1 | Verification runs centrally in hub server (`voice-input-server`, MacBook M1 Pro). Mac client = UI/control, teleprompter enrollment, HUD, local `voiceprint.json` backup. |
+| B-D2 | Model: WeSpeaker CAM++ VoxCeleb 512-d ONNX (7,236,516 params, 29.3 MB, Apache-2.0), pinned SHA-256; Rust `ort` CPU, single worker, 1 thread; fbank80 + CMVN with parity tests (cosine ≥0.999 vs Python reference); cosine scoring. |
+| B-D3 | Templates per device/source `(owner, source_kind, device_id)`: exactly one active per source; Mac=`mac_mic`, puck=`puck`, Windows=`win_mic` later. |
+| B-D4 | Puck pushes key: `biometric.key` right after `hello_ok` before `audio.begin`/frames and after every key change; fallback `biometric.read` 1 s after `hello_ok` if none; lock `pending` until key arrives (deadline first window verdict ~1.5 s), then fail-open error if none. No WoM reads/polling. |
+| B-D5 | Segment-wise mask algorithm (§7.1): windows 1500 ms/hop 1000 ms on recording timeline; no hysteresis for text; ordered prefix-blocking emission; prior=owner for uncertain; 3 consecutive uncertain → 3 s window; final-pass boundary remask only; statuses verified/partial/none/disabled/insufficient/error. |
+| B-D6 | Command gate: exact span of command phrase by word timestamps (± guard ≤100 ms not crossing neighbouring speech, speech ≥500 ms, score ≥ `threshold_cmd`, no 1500 ms windows/prior). Owner-only start/stop/auto-enter; foreign commands ignored; idle stranger/chatter does nothing. Owner stop overlapping foreign speech may fail (documented limitation; button/timeouts remain). |
+| B-D15 | Button gestures: press-down wakes screen + starts capture immediately; short press `< button_ptt_threshold_ms` (default 600 ms) = toggle continues until next press; long hold ≥ threshold = PTT stops on release; toggle-latched next press stops; any press-down during any active prompt stops it; voice phrases ignored in button prompts; same segment gating. |
+| B-D16 | Power: USB ambient commands + button gestures (`button_talk_on_usb=true`, confirmed); physical button priority: button-started prompt disables phrase commands (phrases are plain owner text), button press stops ambient prompt; after button prompt end commands resume. Battery no ambient (`voice_listen_on_battery=false`); inactivity screen timeout → deep sleep. WoM significant motion → PRE_ARMED (codec/audio/pre-roll/Wi-Fi link warm, screen off, no recording); screen+record only on button; timeout → sleep. Touch may wake screen (confirm). |
+| B-D17 | Old `button_long_press_ms` (≥2000 ms local sleep/mute) removed; long hold in recording = PTT. |
+| B-D18 | No key transfer: `biometric.transfer.*`, Mac pane transfer buttons, puck menu «Получить голос с MacBook», `origin/parent/transferred_*` lineage, offer TTL logic removed. Enrollment happens on each device's own mic. Puck key is self-contained: any hub validates cryptographic envelope (checksum/schema/model/dim/norm) and auto-registers/uses it for that puck source (portable puck to Windows/other hub; no dependence on old registry/tombstone). |
+| B-D19 | Enrollment (online, 3 Russian sentences once): hub live ASR alignment + word highlight progress; template = duration-weighted centroid of L2-normalized 1.5–5 s speech-chunk embeddings; ≥15 s speech; chunk self-consistency ≥0.55 for ≥90%; statuses ok/insufficient_speech/inconsistent_speech/busy/failed/aborted; finish by tap or 1.5 s silence; `audio.begin{activation:"enrollment"}` excluded from commands/routing/text/archive; `busy` during prompt/finalization; key stored on puck NVS and immediately lock active/enforcing; optional «Проверить голос» 5–8 s not blocking activation. |
+| B-D20 | Lock states/mode: `biometric.lock{state, reason?, voiceprint_id?, checksum?, mode}`; states `not_enrolled|pending|active|key_invalid|model_mismatch|disabled_by_user|error`; `mode` normally `enforcing`; optional diagnostic/advisory toggle (`indication only`) default off. Fail-open except pending; no permanent lock badges; brief notice on prompt start if state abnormal. |
+| B-D21 | Thresholds/registry: thresholds (`threshold`, `threshold_cmd`) and mode live in hub registry per (voiceprint, source), never in key/checksum; recalibration never invalidates keys. Placeholders 0.40/0.05 until B8 calibration (development milestone, not user wait). |
+| B-D22 | Key format: `voiceprint.json` envelope `{schema,purpose?,payload,checksum_sha256}` where payload canonical JSON string carries voiceprint_id, speaker, source, model{name,version,dim,preprocessing,sha256}, embedding float32 LE base64 (2048 B, norm 1), enrolled_at, audio_sha256; checksum over opaque payload string (test vectors Rust/C++); hub validates envelope+checksum+finite/dim/norm/model; puck validates envelope checksum/schema/model/dim/base64 length (not norm, not vector compare). Stored as single atomic NVS blob `biometric.key` (~3.3 KB, NVS partition ≥32–64 KB; no LittleFS). |
+| B-D23 | Auth/RBAC: first bind free (no key); replacing existing puck key requires voice check first ~5 s of new reading against current key (`score ≥ threshold_cmd`) or Mac approval (`enroll.approve` 60 s) if check fails/spoken wrong; overwrite confirmation; HTTP writes need `client_token` role; `puck_token` only own device operations/deliveries. No local sleep/mute actions. |
+| B-D24 | Disable/unbind per device: Mac pane direct (no voice phrase) delete template for `mac_mic` + local folder; puck «Отключить замок голоса» voice-confirmed teleprompter phrase **«Я подтверждаю отключение замка биометрии»** (`biometric.test{purpose:"disable_lock"}`, speaker score ≥ threshold_cmd + ASR phrase match ≥0.8), failure/timeout keeps lock, re-enable no phrase; puck «Отвязать голос» voice-confirmed phrase «Я подтверждаю удаление голоса с шайбы» deletes puck key/template (puck becomes fail-open any voice) and hub drops only puck source template; future: Mac pane can delete puck key (illness case); current recovery hack USB+AI wipe. Archives not deleted with key; no global unenroll/tombstones across devices. |
+| B-D25 | Stored text/archive markers: `prompts.text` = filtered owner text; daily `transcriptions.txt` markers partial/no speech/failed; Hermes returns filtered text; unfiltered optional off. |
+| B-D26 | Dual archive storage (details in `04`): default `mac_local` = Mac archive stores all prompts all sources (as without puck); optional `puck_card` only for LCD-1.85B with `archive_storage.supported=true` (hardware TF slot && card present && writable FAT32 && probe ok && free ≥ min) && user `enabled=true` in puck settings (NVS); AMOLED has hardware=false/supported=false/reason no_slot, settings unavailable; `archive_storage` object in hello/status + WS `archive.storage.status`/`archive.storage.set`; dialog on supported false→true while enabled=false offers enable; mere connect never copies archive; mode fallback to mac_local if unsupported/offline/full; `puck_card` uses push-back queue FLAC/ledger/ack, all sources new prompts, optional backfill-on-enable (config default true), optional delete local Mac audio after ack; reference recording pushed to TF only in puck_card mode; local offline «Очистить архив» on puck only in puck_card mode; clear Mac archive in mac_local; `archive_puck_id` identifies chosen puck. |
+| B-D27 | Firmware repo/flavors (`04` §4): one repo `device_s3/firmware/` with shared `board_api` interfaces + `app_core` + `ui_common`; folders `flavors/lcd_1_85b/` (ST77916/CST816S/QMI8658A/BQ27220+ETA6098/PCF85063/TF SDMMC; `TfCardArchiveStorage`) and `flavors/amoled_1_75c/` (CO5300/CST9217/QMI8658C/AXP2101/32MB/no TF; `NoTfArchiveStorage`); build via `BOARD_FLAVOR`; board-specific pins/drivers/theme profiles; no `#ifdef` logic in common core. |
+| B-D28 | Settings UI redesign macOS System Settings style (sidebar, grouped cards, label-left/control-right, native controls, dark/light, Russian UI; no buttons-as-tabs), Voice Lock + Archive storage controls; U1 tasks in `03`. |
 
 ---
 
@@ -62,601 +60,300 @@ Principles: repo methodology (`знания/методология.md`): Rust se
 
 ```mermaid
 flowchart LR
-  subgraph Puck["ESP32-S3 puck"]
+  subgraph Puck["ESP32-S3 puck (flavor LCD-1.85B | AMOLED-1.75C)"]
     PM[ES7210 stereo 16k mic]
     PA[Audio pipeline + WS uplink]
-    PU[LVGL UI: teleprompter, green/red animations]
-    PK[Internal LittleFS: /biometric/owner.vp]
-    TF[TF card: archive FLAC + refs + ledger]
-    AS[ArchiveSync task: HTTP download + FatFS]
+    PU[LVGL shared UI + flavor display adapter]
+    PK[Internal NVS blob: biometric.key]
+    ST[IArchiveStorage strategy:\nLCD=TfCardArchiveStorage\nAMOLED=NoTfArchiveStorage]
+    TF[TF card (LCD only): FLAC archive + ref + ledger]
   end
   subgraph Hub["MacBook M1 Pro hub: voice-input-server"]
     WS[WS/HTTP + routing]
     SG[Segment biometric gate]
     CG[Command biometric gate]
-    EM[CAM++ ONNX embedder]
-    REG[Voiceprint registry + DB]
+    EM[CAM++ ONNX worker]
+    REG[Voiceprint registry + lock states + DB]
     EN[Enrollment teleprompter service]
     ASR[MLX TinyASR live + final]
-    Q[Push-back delivery queue]
-    AR[FLAC archive]
+    AP[ArchiveStoragePolicy\neffective mode mac_local | puck_card]
+    LS[LocalArchiveStrategy: Mac archive]
+    PS[PuckCardArchiveStrategy: push-back queue]
   end
   subgraph Mac["macOS client VoiceInput.app"]
-    UI[Voice Lock tab + teleprompter + HUD]
-    FOLDER[biometric/: reference.wav + voiceprint.json]
+    UI[Voice Lock + Archive panes + teleprompter + HUD]
+    FOLDER[biometric/: voiceprint.json]
   end
   PM --> PA -->|WS stereo PCM frames| WS
   WS --> SG --> EM
   WS --> CG --> EM
   WS --> ASR
   ASR --> EN --> WS
-  WS -->|filtered preview/text + biometric.state| PU
-  WS -->|biometric.state/result| UI
-  WS <-->|enroll.begin/progress/done| PU
-  WS <-->|enroll.begin/progress/done| UI
-  WS -->|biometric.read/key at hello| PK
-  WS -->|archive pending/ack| AS
-  AS -->|HTTP Range download| WS
-  AS --> TF
-  AR --> Q --> WS
+  WS -->|filtered preview/text + biometric.state/lock/result| PU
+  WS -->|biometric.state/lock/result + text| UI
+  WS <-->|enroll.*/biometric.test.*/archive.storage.*| PU
+  WS <-->|enroll.*/biometric.test.*/archive.storage.*| UI
+  PK -->|biometric.key after hello_ok| WS
+  WS -->|biometric.key.delete| PK
+  ST -->|archive.storage.status| WS
+  AP --> LS
+  AP --> PS
+  PS -->|archive.pending/ack + HTTP Range| TF
   EM <--> REG
-  FOLDER <--> REG
 ```
 
-Verification truth is on the hub. The puck key lives internally and is pulled at connect; the hub returns a **filtered** preview/final text (only owner-verified segments) plus live `biometric.state` events driving green/red UI. Enrollment is an online streamed session with hub-side live alignment sending progress events to the puck/Mac UI. Archive sync is a background push-back from hub to puck TF.
+Truth: hub runs verification and lock policy. Puck key is stored internally (self-contained) and pushed; no transfer service. Archive storage policy selects `mac_local` or `puck_card` per capability + enabled flag; Mac archive is default full archive. Shared UI; AMOLED uses dark theme/animation profile; LCD display adapter uses PWM backlight; flavors supply board adapters & storage strategies.
 
 ---
 
-## 4. Per-device storage and formats
+## 4. Storage and formats
 
-### 4.1 Canonical `voiceprint.json` (same schema as before)
-
+### 4.1 `voiceprint.json` (envelope, schema 1)
 ```json
 {
   "schema": 1,
-  "voiceprint_id": "vp_019b2c8e-... (UUID v7)",
-  "speaker": "owner",
-  "source": {
-    "kind": "puck",                // "puck" | "mac_mic" | "win_mic"
-    "device_id": "puck-01",       // puck device_id or client_id
-    "hardware": "waveshare_esp32s3_lcd185b"
-  },
-  "model": {
-    "name": "campplus_voxceleb",
-    "version": "v1",
-    "dim": 512,
-    "preprocessing": "fbank80_kaldi+cmvn",
-    "sha256": "<sha256 of pinned ONNX file>"
-  },
-  "embedding": {"encoding": "float32_le_base64", "data": "<base64 of 2048 bytes L2-normalized>"},
-  "threshold": 0.40,
-  "enrolled_at_ms": 1767225600000,
-  "takes": 1,
-  "audio_sha256": ["<sha256 reference recording>"],
-  "checksum_sha256": "<sha256 over canonical fields: schema|voiceprint_id|speaker|source.kind|source.device_id|model.name|model.version|model.dim|model.preprocessing|model.sha256|embedding.data|threshold|enrolled_at_ms|takes>"
+  "purpose": "biometric_key",
+  "payload": "{\"schema\":1,\"voiceprint_id\":\"vp_...\",\"speaker\":\"owner\",\"source\":{\"kind\":\"puck\",\"device_id\":\"puck-lcd-01\",\"hardware\":\"lcd_1_85b\"},\"model\":{\"name\":\"campplus_voxceleb\",\"version\":\"v1\",\"dim\":512,\"preprocessing\":\"fbank80_kaldi+cmvn\",\"sha256\":\"...\"},\"embedding\":{\"encoding\":\"float32_le_base64\",\"data\":\"...\"},\"enrolled_at_ms\":1767225600000,\"audio_sha256\":[\"...\"]}",
+  "checksum_sha256": "<sha256 over payload UTF-8 string>"
 }
 ```
-- Raw embedding 2048 B → base64 2732 chars; JSON ≈3.2 KB.
-- Validate on hub: finite floats, dim=512, norm≈1 (tol 1e-3), model id/sha match, checksum. Puck validates only schema/model/dim/checksum (never compares vectors).
-- Enrollment produces one reference recording per voiceprint; if multiple enrollment attempts/sentences are stored, reference file `enroll.flac` (+ optional per-sentence audio) — template is embedding of whole recording (or centroid per sentence; recommended centroid if sentence boundaries known; document in code).
+- Payload base64 2048 B embedding, L2 norm≈1; no thresholds/mode/origin in key. Hub validates envelope/checksum/finite/dim/norm/model; puck validates envelope checksum/schema/model/dim/base64 length. Puck stores whole envelope as single atomic NVS blob `biometric.key`, flags in NVS. No thresholds in key.
+- Enrollment reference: hub `$DATA/biometric/ref/<voiceprint_id>/enroll.flac`; in `puck_card` mode also pushed to TF `/voiceinput/biometric/ref/<voiceprint_id>/enroll.flac` (+ metadata). Mac client folder: `voiceprint.json` backup only (no auto-restore).
 
-### 4.2 Puck storage
+### 4.2 Mac/server archive (default `mac_local`)
+- `~/Documents/voice/input/YYYY-MM-DD/HHMMSS_<prompt_id>.flac` + daily `transcriptions.txt` (existing); source audio uploads unchanged (Mac client original quality, puck 16 kHz stereo).
+- DB/FTS/Hermes unchanged; `prompts.archive_location` optional (`mac|puck`); server `archive.mode` persisted with `archive_puck_id`.
 
-| Path | Content |
-|---|---|
-| Internal LittleFS partition (64–256 KB) `/biometric/owner.vp` | Imported `voiceprint.json` for owner; atomic tmp→fsync→rename; NVS stores flags only (`biometric_enrolled`, `voiceprint_id`, `voiceprint_sha256`) |
-| TF card `/voiceinput/archive/YYYY-MM-DD/HHMMSS_<prompt_id>.flac` | Server-pushed FLAC lossless archive; same naming/layout as Mac user archive |
-| TF card `/voiceinput/archive/YYYY-MM-DD/transcriptions.txt` | Daily text paragraphs `[YYYY-MM-DD HH:MM:SS] текст` (+ failed/no-owner marker consistent with Mac format); appended atomically by puck during push-back |
-| TF card `/voiceinput/biometric/ref/<voiceprint_id>/enroll.flac` (+ `enroll.json`) | Enrollment reference recording + metadata (prompt sentences, device_id, date, model sha), pushed from hub; allows later re-fingerprinting |
-| TF card `/voiceinput/.sync.json` | Sync ledger: delivery_id/prompt_id → asset, sha256, state (`stored`), text_synced flag, path, date; prevents duplicates |
-| TF card `*.part` temp files | Atomic download targets before fsync+rename; cleaned on error |
+### 4.3 Puck internal storage
+- NVS blob `biometric.key` (~3.3 KB; NVS partition ≥32–64 KB) + flags (`enrolled`, `disabled`, `archive_storage_enabled`, `archive_cleared_epoch`); no LittleFS partition needed. AMOLED has 32 MB Flash total but no TF slot; NVS/key fits both.
+- LCD TF optional (`/voiceinput/archive/YYYY-MM-DD/HHMMSS_<prompt_id>.flac`, daily `transcriptions.txt`, `/voiceinput/biometric/ref/...`, `/voiceinput/.sync.jsonl` append-only ledger, `*.part` temp, `/voiceinput/.archive.json` epoch metadata). FAT32, SDMMC 4-bit LCD pins. AMOLED `NoTfArchiveStorage` does none of this.
 
-TF card optional: FAT32, ASCII long names, mount `/sdcard` via SDMMC 4-bit (CLK 15, CMD 14, D0 16, D1 17, D2 12, D3 13). Card absent/full/removed mid-write never affects dictation or key; queue stays on hub until ack. Safe-unmount prompt/routine when removing/formatting; no card required for enrollment/key.
-
-### 4.3 macOS client folder
-
-`~/Library/Application Support/com.alex.voiceinput.mac/biometric/`:
-- `reference.wav` (original native-quality enrollment recording, 48 kHz mono; user-deletable);
-- `voiceprint.json` (canonical template, `source.kind="mac_mic"`, `device_id=client_id`);
-- optional `meta.json` (display state/threshold override).
-
-### 4.4 Windows client folder (later)
-`%APPDATA%\com.alex.voiceinput\biometric\` same layout (`source.kind="win_mic"`).
-
-### 4.5 Hub registry/storage
-- `$DATA/models/biometric/campplus_voxceleb_v1.onnx` + manifest entry (HF repo/revision/file sha256/license Apache-2.0).
-- `$DATA/biometric/voiceprints/<voiceprint_id>.json` canonical templates + SQLite `voiceprints` metadata.
-- `$DATA/biometric/ref/<voiceprint_id>/enroll.flac` (+ per-sentence audio optional), source of push-back reference asset.
-- SQLite `puck_deliveries` queue (§9) for archive/ref delivery state.
-- Prompt archive existing FLAC (`~/Documents/voice/input/YYYY-MM-DD/...` or server archive); push-back serves the same file from HTTP `/api/v1/prompts/{id}/audio` (Range/ETag).
+### 4.4 Hub registry/DB
+- `$DATA/models/biometric/campplus_voxceleb_v1.onnx` + manifest (sha256/license).
+- `voiceprints`: `voiceprint_id PK, speaker, source_kind, device_id, hardware, model, model_sha256, dim, embedding BLOB, threshold, threshold_cmd, mode, enrolled_at_ms, checksum, reference_path, active, superseded_at_ms, deleted_at_ms` (per-device deletion; no global tombstone semantics). `puck_deliveries` queue (only `puck_card` mode): delivery_id, prompt_id, asset, format, date, filename, text_entry, sha256, size, state pending|delivered|failed, attempts. `archive_settings`: mode, archive_puck_id, backfill flags. No `transfers` table.
 
 ---
 
-## 5. Enrollment flow (online teleprompter)
+## 5. Enrollment, disable, unbind (per device)
 
-### 5.1 Text and requirements
-- Config `[biometric.enrollment] sentences`: exactly 3 connected Russian sentences (~25–30 s total, varied phonemes, no tongue-twisters), editable in server config; hub `/api/v1/biometric/config` serves them to puck/Mac UI (Russian).
-- Hub online required; TF card not required. Enrollment audio streams through existing WS audio frames (dedicated stream marked enrollment, not a normal prompt); hub stores reference, computes embedding once at end.
+### 5.1 Online teleprompter enrollment
+- Hub online required; TF card not required. 3 connected Russian sentences read once; live ASR alignment monotonic fuzzy matching; progress events throttle ≤10 Hz; per-word highlight on puck/Mac tab; manual «Готово» after min time or silence auto-finish; max seconds hard stop.
+- Stream `audio.begin{activation:"enrollment", session_id}`; excluded from commands FSM/routing/text/archive; pre_roll 0; busy during active prompt/finalization.
+- Embedding centroid contract per B-D19; failures keep old key/no partial persistence; `enroll.done {status, voiceprint}` returns envelope key; puck validates/writes NVS; hub stores registry for `puck` source + reference; on Mac enrollment, template for `mac_mic` stored hub registry, Mac folder saves envelope backup. Lock active/enforcing immediately; optional check via `biometric.test` (5–8 s) anytime.
 
-### 5.2 Teleprompter alignment (hub module `enrollment.rs` / `teleprompter.rs`)
-- Expected words: tokenized per sentence (lowercase, strip punctuation, `ё→е`), stored with original display text/indices.
-- Observed words: existing live ASR (`MlxAsrStream` TinyASR streaming) partial/commit words with timestamps; normalized same way.
-- Alignment state: `sentence_index`, monotonic pointer over expected words, matched set (word indices), current word. For each new observed token/segment: compare against expected tokens in a small lookahead window using Levenshtein ≤1–2 (word-length dependent) or similarity ratio ≥0.7; skip filler/unmatched observed words; tolerate skipped expected words (ASR errors) without stalling; never go backwards (retries allowed only if same word re-recognized? keep simple: matched indices are monotonic; matched words become highlighted).
-- Sentence advance: matched ordered ratio ≥ `sentence_match_ratio` (default 0.8) or last expected word matched → `sentence_index += 1`, send `enroll.text`-like progress with new sentence; reset pointer.
-- Completion: all sentences matched OR manual finish from device OR elapsed ≥ `max_read_seconds` (default 60 s) OR `min_read_seconds` (20 s) reached and user taps done; on finish stop ASR stream; compute embedding (whole recording or per-sentence centroid); create voiceprint; store reference; send `enroll.done`.
-- Progress event throttling: send on change, max ~10 Hz (`highlight_throttle_ms=100`); payload small.
-- Robustness: if ASR/alignment fails/stalls, UI still allows manual finish after min duration; highlight is UX aid, not correctness gate; enrollment audio itself determines template.
+### 5.2 Auth & replacement
+- First binding (no key): free. Replacing existing puck key (`replace=true`): hub verifies first ~5 s of new reading vs current key (`score ≥ threshold_cmd`); if fails/wrong phrase → `enroll.approve_required` to Mac pane («Разрешить привязку шайбы» with 60 s countdown) → `POST /api/v1/biometric/enroll/approve` → `enroll.approved` or timeout abort. Mac pane direct re-enroll uses trusted client; no phrase. Overwrite confirmation on screen.
 
-### 5.3 Puck enrollment session (UI + protocol)
-- Entry: menu item "Привязать голос" (touch gesture defined in `04-ui-touch-zones.md`; long-press center reserved per power rules — menu button/long-press on settings icon chosen in firmware UI plan).
-- States (GoF State `EnrollmentSession`): `Idle → Connecting → Prompt(sentence i) → Recording/Reading → Saving → Success/Error`; shows "Нет связи с сервером" if WS offline.
-- UI: current sentence displayed in circular safe area, words as highlightable elements (Cyrillic font); read words dark/highlighted, current word outlined, unread normal; progress ring/arc; sentence transition animation ~200–300 ms; "Готово" button available after `min_read_seconds`; countdown/progress optional.
-- Flow: send `enroll.begin {session_id, source:"puck", device_id, language:"ru"}` → receive `enroll.text` → stream audio frames with enrollment marker → consume `enroll.progress` to highlight → when server sends final sentence done or user taps ready, send `enroll.finish` (or hub auto-finishes and sends `enroll.done`); receive `enroll.done {voiceprint}`, validate, write key `/biometric/owner.vp` atomically, update NVS, show "Голос привязан ✓". Hub also enqueues reference `ref` delivery to TF.
-- If connection lost mid-enrollment: session aborts with "Нет связи" (retry); no partial key persisted.
-
-### 5.4 Mac client Voice Lock tab
-- Russian tab in settings: status (hub model ready, template present, voiceprint id/date, threshold), teleprompter area (3 sentences, word highlight driven by `enroll.progress` events), Record/Start button, live mic level, Done button after min duration, playback of reference? (optional), test voice ("Проверить голос": short recording → hub score verdict), "Привязать заново", "Удалить эталон" (local folder + hub template delete; fail-open), "Показать папку". Settings enable/disable toggle deferred TODO (auto-active; delete disables).
-- Enrollment flow via WS: `enroll.begin {source:"mac_mic", client_id}` → sends existing mac mic audio frames (48 kHz→16 kHz? hub accepts client stream format; mark enrollment) → hub live ASR/alignment → `enroll.progress` highlights in Tauri UI → finish → `enroll.done {voiceprint}`; client saves `reference.wav` (original capture) + `voiceprint.json` in its folder; hub registry stores template for `mac_mic`.
-- Local folder is portable: if hub registry missing template, client uploads/restores `voiceprint.json` to hub at connect via `PUT /api/v1/biometric/voiceprints/{id}` or capability restore.
-
-### 5.5 Reference recording delivery
-- Hub stores enrollment audio as lossless FLAC (existing flacenc; or WAV if source upload) and enqueues `ref` delivery: `/voiceinput/biometric/ref/<voiceprint_id>/enroll.flac` + `enroll.json` metadata. Same push-back queue/ledger/ack as archives. If card absent, queued until later.
+### 5.3 Voice-confirmed disable/unbind on puck
+- Disable «Отключить замок голоса»: hub sends phrase in `biometric.test.ready` (`purpose:"disable_lock"`, `[biometric.confirm] disable_phrase="Я подтверждаю отключение замка биометрии"`); puck teleprompter + start; hub checks speaker score ≥ threshold_cmd AND normalized ASR phrase match ≥0.8; on ok puck sets NVS disabled, sends `biometric.disabled {disabled:true}` → state `disabled_by_user` (template kept); failure statuses phrase_mismatch/score_low/insufficient_speech/ failed keep lock active; timeout keeps lock; no key → direct toggle; re-enable no phrase; Mac pane toggle direct via client token. Replay caveat documented (anti-spoofing non-goal).
+- Unbind «Отвязать голос»: same mechanism with separate phrase «Я подтверждаю удаление голоса с шайбы»; on ok puck deletes NVS key/template & flags, sends `biometric.key.delete/ack` / `biometric.key{present:false}`; hub marks only puck source template deleted; Mac/Windows templates unaffected; future Mac pane can unbind puck (illness); current recovery hack USB+AI wipe. Mac pane «Удалить голос с этого Mac» deletes only `mac_mic` template + local folder (direct, no phrase). Archives prompt audio not deleted by voice delete.
 
 ---
 
-### 5.6 Voiceprint key transfer (provisioning without re-enrollment)
+## 6. Key exchange and portability
 
-Goal: enroll owner once (e.g., on MacBook), then bind puck/other device by transferring the voiceprint vector — no 3-sentence teleprompter re-reading.
-
-**Triggering:**
-- Mac client Voice Lock tab: device list (online `puck-01`, client devices), button «Перенести голос на шайбу»/«Перенести голос на устройство…» → `POST /api/v1/biometric/transfer` `{from_voiceprint_id?, to:{device_id, source_kind, label}, require_confirm:true}`; hub resolves source template (explicit `from_voiceprint_id` or latest active owner template; prefer base enrolled template; UI lets user choose template/source if several) and sends offer over WS if target online, else queues pending transfer until connect.
-- Puck menu: «Получить голос с MacBook» → sends `biometric.transfer.request {from_device_id?}` over WS → hub returns offer; equivalent HTTP pull `GET /api/v1/biometric/voiceprints/{id}` available as fallback.
-- Optional auto-offer at connect: config `auto_transfer_offer=true`; in `hello_ok` processing, if puck/target has no valid key and hub has owner template, hub sends offer (still requires on-screen confirm unless `require_confirm=false`).
-
-**Offer/confirm protocol (WS):**
-- Server→target `biometric.transfer.offer {transfer_id, voiceprint:{voiceprint.json payload}, origin:{source_kind:"mac_mic"|"puck"|"win_mic", device_id, label:"MacBook Pro"}, parent_voiceprint_id, require_confirm:true|false, expires_ms?}`.
-- Target puck UI: wakes screen (or queues if busy/recording), modal Russian prompt «Перенести голос с MacBook Pro?» with Да/Нет touch zones/button; if target already has a key additionally «Заменить текущий голос?»; timeout `transfer_confirm_timeout_ms=20000` → decline/no-response; while recording: defer offer until prompt ends or respond busy and hub retries (`defer_if_busy=true` default).
-- On accept: validate `voiceprint` (schema/model name/version/sha/dim/preprocessing match local/known model config; finite floats; norm≈1; checksum; base64 length), atomic write `/biometric/owner.vp` (tmp→fsync→rename), update NVS flags/id/checksum, show «Голос перенесён ✓», reply `biometric.transfer.result {transfer_id, accepted:true, voiceprint_id, checksum}`; on decline/error reply `{accepted:false, reason?}`.
-- On accept hub creates a linked `voiceprints` record for target source: new `voiceprint_id`, same embedding bytes, `origin:"transferred"`, `parent_voiceprint_id`, `transferred_from_source`, `transferred_from_device_id`, `transferred_at_ms`, threshold = parent/config value (may be per-origin); records registry; updates pending transfer state; target key now matches hub registry for that source; `biometric.updated`/next `biometric.read` returns same key/checksum.
-- For Mac/Windows clients: client receives offer in UI dialog / saves `voiceprint.json` into its local `biometric/` folder (overwrite confirm), replies result; hub creates linked record for `mac_mic`/`win_mic` source (or uses existing registry); no audio needed.
-
-**Quality safeguards (optional, never mandatory):**
-- Transferred template flagged; server can display provenance/score/threshold in UI; default verification uses transferred template for target source (no silent fallback to other source).
-- Optional «Проверить голос на шайбе»/test: one short phrase ~5–8 s → hub reports score vs transferred template (verdict + suggested adaptation).
-- Optional one-phrase adaptation: one ~8–10 s Russian sentence on target mic (simple prompt, lightweight highlight optional) → hub computes target-domain embedding → stores as adapted linked template (`origin:"adapted"`) for target source and pushes updated key (`biometric.key.set`/transfer offer or local folder update); user can keep transferred template instead; full 3-sentence teleprompter remains fallback.
-- Model upgrade invalidates old templates (model sha mismatch → fail-open/re-enroll); transfer rejects model mismatch.
-- Security/edge: tokens/RBAC; only vector + metadata transferred (no raw audio); target confirmation prevents silent adoption; overwrite only with confirm; target busy/offline → queue/retry/timeout; multiple pucks addressed by device_id; delete/per-device revoke via API (later settings delete); fail-open on any transfer failure; no vector/token logging.
-
-**DB:** `voiceprints` add `origin TEXT NOT NULL DEFAULT 'enrolled'` (`enrolled|transferred|adapted`), `parent_voiceprint_id TEXT NULL`, `transferred_from_source TEXT NULL`, `transferred_from_device_id TEXT NULL`, `transferred_at_ms INTEGER NULL`; `transfers` table optional/persist pending: `transfer_id PK, from_voiceprint_id, target_source_kind, target_device_id, state pending|offered|accepted|declined|failed|timeout|expired, created_at_ms, updated_at_ms, error`.
-**Config `[biometric.transfer]`:** `enabled=true`, `require_confirm=true`, `auto_transfer_offer=true`, `confirm_timeout_ms=20000`, `defer_if_busy=true`, `offer_ttl_ms=300000`, `prefer_base_template=true`, `optional_verify=true`, `optional_adapt=true`.
-**Compatibility:** `voiceprint.json` schema stays 1 (embedding/model/source fields unchanged); provenance lives in hub registry and optional `origin`/`parent_voiceprint_id` extra fields in transferred key (ignored by puck validator except known checksum semantics — checksum canonical fields unchanged; extra fields not included in checksum; document in protocol spec).
-
----
-
-## 6. Connection-time key exchange and caching
-
-### 6.1 Sequence
-
-```mermaid
-sequenceDiagram
-  participant P as Puck
-  participant S as Hub
-  P->>S: WS connect + hello {capabilities.biometric:{supported,enrolled,voiceprint_id,scheme,checksum}}
-  S->>S: hello_ok (+ biometric policy/model info)
-  alt enrolled
-    S->>P: biometric.read {request_id, slot:"owner"}
-    P->>S: biometric.key {present:true, voiceprint:{...}}
-    S->>S: validate schema/model/dim/norm/checksum; cache key for session
-  else absent/invalid
-    S->>S: cache absent; fail-open (unless fail_closed config)
-  end
-  S->>P: archive.pending {items:[...]} (optional, if deliveries)
-  ...
-```
-
-### 6.2 Rules
-- Read at **every** puck WS connect (boot/wake/reconnect). Timeout 300 ms; failure/missing/invalid → fail-open, log id/reason only (no vectors in log).
-- Cache per session: embedding + voiceprint_id/checksum in RAM; replace on reconnect or changed `hello` metadata.
-- Refresh triggers: reconnect; `biometric.updated {voiceprint_id, checksum}` after enrollment import while connected; optional power-source/USB transition re-read; lazy re-read before prompt start if cache empty. No WoM/motion reads, no polling.
-- After enrollment online: hub already has the template; puck stores key from `enroll.done`; next session read returns it.
-- Mac/Windows: hub registry holds template for `mac_mic`/`win_mic`; client hello capability metadata (`voiceprint_id`, checksum) lets hub pick template; if registry missing but client folder exists, hub requests template restore (HTTP PUT or WS upload). Fail-open if no valid template.
-- Key ownership: puck internal key is authoritative for puck source; hub registry is mirror/backup (and used to push reference to TF). Deleting Mac template does not delete puck key; deleting key on puck (later settings screen/TODO) requires re-enrollment.
+- Puck sends `biometric.key` immediately after `hello_ok` before any audio frames, and after every enrollment/delete/change. Hub validates envelope/checksum/model/dim/norm; if valid key corresponds to no registry record (e.g. puck moved to new hub/Windows), hub **auto-registers** active template for `(owner, puck, device_id)` from the key (`origin:"device_key"`, thresholds defaults/calibration defaults) — no global tombstone/registry lineage requirement. If registry has active record for same source with different voiceprint_id/checksum: device key is authoritative for puck source; hub updates/registers (or flags conflict requiring Mac confirm? default accept + log, as puck owns its key). Invalid key → fail-open lock `key_invalid` + notice.
+- Fallback `biometric.read` 1 s after `hello_ok` if no key; lock `pending` ≤ first window verdict (~1.5 s) holds word emission; no key → fail-open.
+- Mac/Windows: client hello capability metadata selects hub template; local folder backup restored only explicitly.
 
 ---
 
 ## 7. Runtime verification behavior
 
-### 7.1 Segment-wise gate (per prompt, any source)
+### 7.1 Segment-wise mask (enforcing mode)
+- Input mono 16 kHz after BF/resample; energy+ASR speech; windows on recording timeline: window 1500 ms, hop 1000 ms (shifted full-length until first window), no re-windowing; embedding 28 ms/window.
+- For each word (ASR timing), choose latest window covering word midpoint; `insufficient` if no full window (short prompt) → single embedding if ≥ `min_speech_ms` else status insufficient; window verdict owner (score ≥ threshold), foreign (< threshold−margin), uncertain (between); prior = owner; 3 consecutive uncertain → window extended to 3 s (single embedding) to resolve instead of prior.
+- Ordered prefix-blocking emission: a word is emitted to preview/text only after its verdict is owner (owner-verified); no optimistic emit; foreign/uncertain words withheld; final pass remasks only boundary words near speaker changes/uncertain (cost bounded; >40 segments fallback to live mask). Prompt never aborted; full audio streams/archive.
+- Animations (`biometric.state {state:"owner"|"foreign"|"silent"|"disabled", score, prompt_id}` throttled on change): no hysteresis for text; visual debounce ≤500 ms; owner → green; foreign speech → red cross overlay while normal animation continues; silence neutral; disabled neutral. In ambient idle no state events/no screen wake.
+- Final summary `biometric.result {prompt_id, status:"verified"|"partial"|"none"|"disabled"|"error"|"insufficient", coverage, foreign_ms, mean_score}`; text = owner-filtered; no owner speech → empty text, status none, no client insertion, daily marker `[нет речи владельца]`, archive still stored.
 
-**Input:** mono 16 kHz after hub BF (puck) or client resample; speech-only via energy/VAD; rolling buffer ≤2 s. Word timestamps from ASR (existing tinyasr word timings; streaming compensation already in server).
+### 7.2 Ambient USB commands
+- Idle: command candidate phrase start/stop/auto-enter verified by exact span; owner start accepted → prompt starts, screen on, animation green; foreign command/ chatter/owner speech without start phrase → nothing (no screen/state/prompt); no red in idle.
+- Active prompt: owner segments parsed+green; foreign filtered+red; owner resumes green+parsed; owner stop phrase (and auto-enter) accepted only via exact span and cuts phrase by timestamps; foreign stop ignored; prompt continues; silence timeout/5 min unchanged.
+- **Button priority on USB**: if prompt started by button (`activation:"button"`) phrase commands disabled; «начало промпта»/«конец промпта» are plain owner text (filtered normally); stop by button. Pressing button during ambient phrase-started prompt stops it immediately. After button prompt ends commands resume. Button gestures on USB confirmed.
 
-**Windows:** `window_ms=1500`, `hop_ms=1000`, `min_speech_ms=600`. Embed each speech window with cached template in bilingual constant time (~28 ms) on dedicated worker; cosine score → `owner` (≥threshold), `foreign` (<threshold−margin), `uncertain` (between). Hysteresis: animation/segment state requires consistent verdicts (e.g., 2 consecutive windows to flip owner↔foreign; first foreign window may show red immediately if score clearly below threshold — config `fast_red=true` for responsiveness, parsing remains conservative). `consecutive` voting configurable.
+### 7.3 Button mode
+- Press-down (debounce): screen wake local + start recording immediately (no precheck, no phrase parsing); hub starts prompt. Release < threshold → gesture toggle (latch, recording continues; next press stops). Hold ≥ threshold → PTT stops on release. Toggle-latched next press stops immediately. Max duration/silence limits apply (values TODO).
+- Same segment gating/animation; no command phrases; empty/foreign-only → red/neutral, empty text status none.
+- Voice-confirmed disable/unbind phrase reading uses teleprompter mode, not button toggle.
 
-**Owner time mask + word filtering:** maintain verified owner/foreign intervals over prompt timeline. ASR words are included in preview/final transcript only if their interval (word timestamp midpoint/overlap) falls in owner-verified region and not in foreign region; uncertain boundary words are held until next verdict or dropped if foreign. Result: owner words stream into preview/text/ticker with ~1 window latency (~1.2–1.5 s), foreign words never emitted/inserted/typed. Prompt never aborted by foreign speech; full audio continues streaming and is archived.
-
-**Animation state events:** hub computes rolling state `{Owner, Foreign, Silent, Disabled}` per prompt/source and sends `biometric.state` (on change/throttle ≤5 Hz) to puck + target client(s) + relevant UIs:
-- Owner verified speech → green animation;
-- Foreign speech detected → red animation (red cross overlay while normal animation continues);
-- Silence → neutral animation (no red/green emphasis);
-- Lock disabled/no template → neutral (no biometric visual).
-In ambient idle (no active prompt): **no** `biometric.state` animations / no screen wake (see commands gating §7.2).
-
-**Final summary:** at finalize, hub sends `biometric.result {prompt_id, status:"verified"|"partial"|"none"|"disabled"|"error", owner_ms, foreign_ms, coverage, mean_score, threshold}`; DB columns `biometric_status`, `biometric_coverage`, `biometric_score`, optional foreign_ms. `ready` prompt text = filtered owner segments; if no owner speech: proposed empty text, status `none`, no client insertion, archive still queued; daily transcript line marker `[нет речи владельца]` (TODO confirm). Existing failed/cancelled paths unchanged (e.g., no speech error existing).
-
-**Latency:** preview/final typing delayed ~1 window vs pre-biometric; configurable `strict_segment_gate=true` default; optimistically-emitted-and-erased mode optional later. Commands detection and stop timing unchanged apart from owner verification.
-
-### 7.2 Ambient commands mode (USB, always-listening commands stream)
-
-- Idle: ASR commands FSM detects candidate start/stop phrases on the commands stream. Before accepting a command phrase, hub verifies speaker of the audio span covering the phrase (+margin, ≥`min_speech_ms`) against template:
-  - Owner «начало промпта»: accepted → prompt starts, screen wakes, animation begins green (or neutral until first owner window? start phrase itself is owner-verified → green), audio stream/ASR begins.
-  - Foreign «начало промпта»: ignored completely — no prompt, no screen wake, no animation, no red cross.
-  - Foreign chatter / owner speech without start phrase: ignored (commands FSM idle; screen off).
-- During active prompt:
-  - Owner segment → parse/preview + green animation.
-  - Foreign segment → not parsed + red animation; prompt continues.
-  - Owner resumes → parse + green.
-  - Stop phrase candidate «конец промпта» (and auto-enter variant «конец промпта и ввод»): verify speaker span; owner → stop prompt/auto_enter per existing logic, cut phrase by timestamps; foreign → ignore candidate, prompt continues (foreign words filtered from text anyway). Repeated foreign stop candidate must not spam stop attempts: command cursor advances past verified/rejected span; no repeated triggers.
-  - Auto-stop silence and 5-min limit unchanged; prompt can also end by timeout even if last speaker foreign.
-- Prompt audio archive includes all speech (owner+foreign); text only owner-verified segments; stop phrase by owner removed as existing command-stripping logic.
-- Commands gating applies to Mac built-in mic voice commands when enabled: same owner-only start/stop command verification.
-
-### 7.3 Button mode: toggle + push-to-talk
-
-Button gesture state machine (puck source of truth for timing; hub executes semantic events):
-
-**States:** `BtnIdle` (no prompt) → `BtnPressed` (press-down received, prompt recording active, hold timer running) → `ToggleLatched` (short release, recording continues) or `PttRecording` (threshold crossed, recording while held) → stop on release / next press → `PromptFinalizing`. Large timeouts/limits TODO: existing auto-stop silence/5-min baseline remains a safety stop.
-
-**Transitions:**
-- `BtnIdle + press-down` (debounced 20–50 ms): wake screen locally; **start recording immediately** (pre-roll/P slot; after deep sleep pre_roll=0 as existing); send `button {action:"down", press_id}` to hub → hub starts prompt (`activation:"button"`), no biometric precheck, no command parsing.
-- `BtnPressed + release before button_ptt_threshold_ms` (~600 ms default): puck sends `button {action:"up", press_id, hold_ms, gesture:"toggle"}`; hub keeps prompt recording (toggle latched). Next button press-down (`action:"down"` or `tap`) stops the prompt immediately.
-- `BtnPressed + hold reaches/exceeds threshold`: gesture becomes PTT (no separate message needed; puck marks held state); recording continues while held; on release puck sends `button {action:"up", press_id, hold_ms, gesture:"push_to_talk"}` → hub stops prompt. Holding longer never maps to local sleep/mute (old ≥2000 ms rule removed; see B-D17).
-- `ToggleLatched + any next press-down`: stop prompt immediately (hub stops on `down`/`tap`; subsequent release `up` ignored for stop). This avoids ambiguity if the second press is held.
-- `PttRecording` release ends prompt even if hold was very long (subject only to max-duration/silence safety limits TODO); screen stays during recording/processing as existing.
-
-**Behavior:**
-- Voice command phrases are not parsed in both gestures (existing D18): «конец промпта» from anyone does nothing; only button gesture/timeout stops.
-- During recording segment-wise gating as §7.1: owner → green + parsed; foreign → red + not parsed; owner resumes → green + parsed. If only silence → neutral animation; if foreign speech only → red animation, empty text (status `none`).
-- Button press during processing/archive sync: starts new prompt immediately; hub finalizes previous in background (1 active + ≤2 finalizations), push-back queue handles archives (§9).
-- USB power: ambient owner-gated commands active; button gesture applicability on USB is pending user confirmation — proposed behavior identical toggle/PTT works on USB too (override old "USB button only wakes screen"); if only battery, USB button remains screen-wake-only. Flag `button_talk_on_usb` config placeholder.
-
-### 7.4 Power modes, sleep and WoM wake (battery vs USB)
-
-- **Battery (default):** no ambient listening (`voice_listen_on_battery=false`; mic off in deep sleep; phrases not parsed; hub rejects `capture.start` with `audio_unavailable reason=battery_policy`). Prompts start only by button (toggle/PTT). Inactivity: screen timeout (existing `screen_timeout_s` ~15 s) → screen off; idle/timeout → deep sleep (existing 60 s policy; ensure unsent buffer flushed before sleep per existing rules). PSRAM is lost in deep sleep: pre-roll empty after sleep (`pre_roll_ms=0`), first frames buffered in PSRAM after button wake and sent once WS up (existing).
-- **WoM accelerometer wake (P4b):** significant threshold = "picked up / turned over" (gravity vector change; filters table bumps, typing, small nudges; threshold/blanking tuned on hardware, ~100–150 mg starting point). Wake reason motion → `PRE_ARMED`: codec/audio path up + pre-roll ring filled + Wi-Fi/WS connecting in background, **screen stays OFF**, recording NOT started. Screen + recording start only on button press (press-down). If no button press within `pre_armed_timeout_ms` (~20 s; early back-to-sleep if no follow-up motion/orientation change ~2–3 s), return to deep sleep. Touch may wake screen (without recording) per existing plan; confirm if undesired.
-- **USB:** ambient always-listening commands stream (mic always on), owner-gated biometric start/stop; screen dims/off while listening, lights on owner start phrase/touch/button; never deep sleeps while USB present. Button gesture applicability pending confirmation (§7.3).
-- Old "long press ≥2000 ms = local action screen/mute/sleep" rule is removed everywhere (B-D17); power management uses inactivity/timeouts, not long-press.
+### 7.4 Power & wake (battery vs USB)
+- Battery: no ambient (`voice_listen_on_battery=false`; mic off in deep sleep); recording only by button; inactivity screen timeout→screen off→deep sleep; active prompt/sync/inactivity timers countdown; touch wake screen without recording (confirm); WoM significant threshold → PRE_ARMED codec/pre-roll/Wi-Fi link warm screen off no recording; button press starts recording + screen; timeout/no follow-up → deep sleep.
+- USB: ambient owner-gated commands + button gestures; screen dims/off while listening; no deep sleep. Screen-off brightness/driver per flavor: LCD PWM off/ST77916 sleep; AMOLED CO5300 brightness register/SLPIN/DSTBON (see 04; init delays P0).
+- Old long-press local action removed.
 
 ### 7.5 Mac client behavior
-- Same segment-wise logic for `mac_mic`: hotkey starts/stops; server filters preview/text to owner words; foreign speech not typed; `biometric.state` drives HUD/menu indicator: green while owner verified, red cross while foreign, neutral idle; owner resumes → green + typing continues. Existing preview delta insertion stays; because foreign words never arrive, no client-side erasing needed; failed/empty handling existing paths. Voice commands on built-in mic owner-gated same as §7.2.
+- Built-in Mic same segment gating; hub filters preview/text centrally; foreign not typed; `biometric.state` drives HUD/menu indicator green/red/neutral; empty `ready` text erases printed preview and does not press Enter; built-in mic voice commands owner-gated exact-span (button option both/hold/tap unchanged); enrollment pane/teleprompter; optional test; per-device delete direct; Voice Lock pane strings Russian. Dock click shows settings window (fixed).
 
-### 7.6 Policy matrix (default fail-open)
-
-| Situation | Behavior |
-|---|---|
-| Valid key/template + model ready | Gate active for that source as §7 |
-| No template for source | Lock off: any voice parsed, neutral animations (no red); dictation normal |
-| Key missing/corrupt/invalid on puck | Hub treats as absent (fail-open), logs reason; works on any voice; brief indicator optional (TODO) |
-| Model missing/not downloaded | Biometric disabled; dictation normal; `/api/v1/status` shows `biometric.ready=false` |
-| Hub biometric worker error/timeout | Fail-open per window (treat as owner/uncertain, never blocks audio); log; configurable fail-closed later |
-| Fail-closed config (future) | Missing template => commands/button not parsed or rejected per config; default off |
-| Prompt with no owner speech | Empty text, status `none`, no insertion, archive kept, daily marker TBD |
-| Unicode/ASR command phrase only from foreign | Ignored as command; if inside prompt its words filtered |
-| TF card absent/full | Archive/ref deliveries remain queued; key/dictation unaffected |
+### 7.6 Lock states & fail-open matrix
+| State | Behavior | UI |
+|---|---|---|
+| `not_enrolled` | no biometric gating; any voice; no thresholds applied | no permanent badge; pane «Голос не привязан» |
+| `pending` | key awaited ≤ first verdict (~1.5 s); words withheld | neutral; woM no reads |
+| `active` | enforcing (or optional diagnostic advisory) | «Замок активен» |
+| `key_invalid`/`model_mismatch` | fail-open any voice; notice at prompt start; repair hint re-enroll on device | brief notice + pane status |
+| `disabled_by_user` | lock off; template kept; re-enable no phrase | pane toggle |
+| `error` (worker/absent) | fail-open any voice | log/pane |
+- Mode: `enforcing` default after valid enrollment/enable; optional diagnostic toggle `advisory` (indication+scores log only, no filtering/gating) default off; thresholds registry per source; development calibration B8 sets defaults, no user-facing wait gate. Fail-open silent, no permanent lock badges.
 
 ---
 
-## 8. Protocol, HTTP API and CLI additions
+## 8. Protocol, HTTP API, DB additions (v1 optional extensions)
 
-Backward-compatible optional fields/messages within protocol v1; update `план работы/protocol/03-ws-messages.md`, `04-http-api.md`, `05-errors-conventions.md`, Rust crate + C++ codec + golden fixtures.
+### 8.1 WS messages (summary; full contracts in B1)
+- `hello` capabilities (puck/client): `biometric{supported,enrolled,voiceprint_id,scheme,dim,checksum}`, `archive_storage{hardware,supported,enabled,card_present,mounted,writable,free_bytes,total_bytes,reason}`, `hardware:"lcd_1_85b"|"amoled_1_75c"`. `hello_ok`: lock state/mode, archive mode, config info.
+- `biometric.key` (puck→hub push), `biometric.read` (fallback), `biometric.key.delete` (hub→puck, per device), `biometric.updated`.
+- `biometric.lock {state, reason?, voiceprint_id?, checksum?, mode}` server→puck/clients on change; `biometric.state` live window state; `biometric.result` final summary.
+- `biometric.disabled` (puck→hub toggle status), `biometric.disabled.set` (hub→puck from Mac pane); `biometric.key.delete`/ack for per-device unbind.
+- Enrollment: `enroll.begin{session_id,source,device_id,replace}`, `enroll.text`, `audio.begin{activation:"enrollment",session_id}`, `enroll.progress`, `enroll.finish`, `enroll.done{status, voiceprint?}`, `enroll.approve_required/approve/approved`.
+- `biometric.test` unified: `test.begin{session_id,purpose:"check"|"disable_lock"|"unbind",source,device_id,voiceprint_id?}` → `test.ready{hint,phrase?,min_speech_ms?}` → enrollment-activation audio → `test.result{status,score,threshold,phrase_match?,voiceprint_id?}`.
+- Button: `button{action:"down"|"up"|"tap", press_id, hold_ms?, gesture?:"toggle"|"push_to_talk"}`; button priority semantics above; no `cancel` on long press; long-press local action removed.
+- Archive storage: `archive.storage.status{archive_storage{...}}` puck→hub on any change; `archive.storage.set{enabled}` hub→puck; `archive.storage.changed{mode,puck_id?,capability?}` hub→clients optional/status; `archive.pending/ack` for push-back (puck_card only); `archive.cleared{epoch,cleared_at_ms}`.
+- Removed: all `biometric.transfer.*` messages/offer flow.
+- Errors: add `voiceprint_invalid`, `voiceprint_required` (future), `archive_storage_unavailable`, reasons codes (`no_slot/no_card/mount_failed/unsupported_fs/not_writable/card_full`), `enroll_failed`, `unsupported` absent (old hub uses unknown_type/bad_message). Button long-press clause removed.
 
-### 8.1 WS messages (new/optional)
-
-- `hello` capability (puck/client) optional:
-```json
-"capabilities": {
-  "biometric": {"supported": true, "enrolled": true, "voiceprint_id": "vp_...", "scheme": "campplus_voxceleb_v1", "dim": 512, "checksum": "<sha256>"}
-}
-```
-`hello_ok` optional `biometric {enabled, policy:"fail_open", model_ready, threshold}`.
-- `biometric.read` (Server→Puck): `{slot:"owner"}`, request_id.
-- `biometric.key` (Puck→Server): `{present:true, voiceprint:{...}}` or `{present:false}`; invalid → `error` code `voiceprint_invalid` or hub silently fail-open; document response.
-- `biometric.updated` (Puck→Server after key import/replacement while connected): `{voiceprint_id, checksum}` → hub re-issues read.
-- Key transfer messages:
-  - `biometric.transfer.request` (Puck/Client→Server; puck menu pull): `{from_device_id?, from_voiceprint_id?}` → hub responds with offer below.
-  - `biometric.transfer.offer` (Server→target): `{transfer_id, voiceprint:{...}, origin:{source_kind, device_id, label}, parent_voiceprint_id, require_confirm, expires_ms?}`.
-  - `biometric.transfer.result` (target→Server): `{transfer_id, accepted:true|false, voiceprint_id?, checksum?, reason?:"declined"|"busy"|"timeout"|"invalid_model"|"invalid_key"|"io_error"}`; hub updates `transfers` row and creates linked voiceprint on accept; also `biometric.key.set` remains for hub-computed adapted template push (optional one-phrase adaptation) with ack `biometric.key.set_ack {ok, voiceprint_id, checksum}`.
-- `button` gesture extension (Puck→Server, existing message): `button {action:"down"|"up"|"tap", press_id, hold_ms?, gesture?:"toggle"|"push_to_talk"}`. New button FSM (§7.3): `down` starts prompt from idle (or stops when toggle-latched); `up` with `gesture:"push_to_talk"` stops prompt; `up` with `gesture:"toggle"` latches (keeps recording); `tap` legacy maps to toggle start/stop where applicable. `cancel` is no longer triggered by long press. Update `протокол/03` §1.6a, §3.x, `05-errors-conventions` long-press clause, golden fixtures, C++ codec; hub activation config informs puck of `button_ptt_threshold_ms` (puck is timing source of truth; hub trusts `gesture`/`hold_ms`).
-- `biometric.state` (Server→Puck/Client, live during active prompt): `{prompt_id, state:"owner"|"foreign"|"silent"|"disabled", score?, threshold?, at_ms}`; throttled on change; drives animations/HUD. Not sent in idle ambient.
-- `biometric.result` (Server→Puck/Client, at finalize): `{prompt_id, status:"verified"|"partial"|"none"|"disabled"|"error", owner_ms, foreign_ms, coverage, mean_score, threshold, at_ms}` (puck may ignore numeric fields; Mac HUD uses status).
-- Enrollment teleprompter:
-  - `enroll.begin` (Puck/Client→Server): `{session_id, source:"puck"|"mac_mic"|"win_mic", device_id/client_id, language:"ru"}`.
-  - `enroll.text` (Server→sender): `{session_id, sentences:[{index, text, words:[...]}], min_read_seconds, max_read_seconds}` (Russian strings).
-  - Audio streaming: reuse binary frames + `audio.begin`/`audio.end` with optional `enrollment_session_id` (and `activation:"enrollment"`) so hub routes frames to enrollment service; stream uses same 16 kHz mono/stereo format rules; contract tests/goldens.
-  - `enroll.progress` (Server→sender): `{session_id, sentence_index, sentence_done, marked_words:[indices], current_word:index|null, matched_count, state:"reading"|"sentence_done"|"waiting"|"finishing"}`, throttled ≤10 Hz/on change.
-  - `enroll.finish` (sender→Server): `{session_id, reason:"completed"|"manual"|"timeout"}`.
-  - `enroll.done` (Server→sender): `{session_id, ok:true, voiceprint:{...voiceprint.json...}}` or `{ok:false, error}`. For puck this is key delivery; for Mac client template return. Hub stores reference + queues `ref` push-back on success.
-- Push-back:
-  - `archive.pending` (Server→Puck after hello_ok and/or when new deliverable appears): `{items:[{delivery_id, prompt_id, asset:"archive"|"ref", voiceprint_id?, format:"flac", size_bytes, sha256, local_date:"YYYY-MM-DD", filename:"HHMMSS_<prompt_id>.flac", text_entry:"[YYYY-MM-DD HH:MM:SS] текст"|null}]}`; optionally paginated/first N.
-  - `archive.ack` (Puck→Server): `{delivery_id, prompt_id, asset, sha256, status:"stored"|"error", error?}`; hub marks delivered/retries.
-  - Download via HTTP GET (Range/resume, Bearer `puck_token`): archive `GET /api/v1/prompts/{id}/audio` (existing, ETag/Range, FLAC); reference `GET /api/v1/biometric/voiceprints/{id}/reference` (new; FLAC/WAV file stored on hub). Text line included in `archive.pending` metadata; puck appends to daily `transcriptions.txt` idempotently via ledger.
-- Error codes: add `voiceprint_invalid`, `enroll_failed`, `archive_sync_failed`? (`archive` errors can be WS error/ack error field), `voiceprint_required` for future fail-closed. Existing `voiceprint_rejected` from earlier draft no longer whole-prompt error; reserve/drop or use for status — document registry update.
-
-### 8.2 HTTP API additions
+### 8.2 HTTP API
 | Method/Path | Purpose |
 |---|---|
-| `GET /api/v1/biometric/config` | Enrollment sentences, model info, threshold/policy defaults, enabled; used by puck/Mac UI (Russian strings) |
-| `GET /api/v1/biometric/voiceprints` | List templates metadata |
-| `GET /api/v1/biometric/voiceprints/{id}` | Full voiceprint.json (restore/backup) |
-| `PUT /api/v1/biometric/voiceprints/{id}` | Restore client-local template into hub registry |
-| `DELETE /api/v1/biometric/voiceprints/{id}` | Delete template (Mac tab; puck key unaffected until re-enroll) |
-| `GET /api/v1/biometric/voiceprints/{id}/reference` | Reference recording download (Range/ETag; for push-back ref asset) |
-| `POST /api/v1/biometric/enroll` | Fallback upload endpoint (WAV files + metadata) → voiceprint (useful CLI/tests, offline optional later, Windows tab parity). Online teleprompter enrollment uses WS, not this endpoint |
-| `POST /api/v1/biometric/verify` | Test voice: WAV → `{status, score, threshold, model, voiceprint_id}` (Mac "Проверить голос" / «Проверить голос на шайбе») |
-| `POST /api/v1/biometric/transfer` | Start transfer: `{from_voiceprint_id?, to:{source_kind, device_id/client_id}, require_confirm?}` → `{transfer_id, state}`; hub offers over WS or queues pending; Mac tab button «Перенести голос на шайбу» |
-| `GET /api/v1/biometric/transfers` / `GET /api/v1/biometric/transfers/{id}` | List/status pending transfers (offered/accepted/declined/failed) |
-| `POST /api/v1/biometric/voiceprints/{id}/adapt` | Optional one-phrase adaptation: multipart WAV (~8–10 s) + target source metadata → computes target-domain embedding, creates linked adapted voiceprint, returns it; hub pushes key to puck via `biometric.key.set` or client saves folder |
-| `/api/v1/status` | Add `biometric: {enabled, model_ready, policy, templates, sources, pending_deliveries, pending_transfers}` |
+| `GET /api/v1/biometric/config` | enrollment sentences, model/policy defaults, confirmation phrases (Russian) |
+| `GET/DELETE /api/v1/biometric/voiceprints/{id}` | get/backup; delete per-device template (only that source; not global) |
+| `PUT /api/v1/biometric/voiceprints/{id}` | explicit restore client backup if none active for source (no tombstone across devices) |
+| `GET /api/v1/biometric/voiceprints/{id}/reference` | reference audio (puck_card push-back/ref asset) |
+| `POST /api/v1/biometric/enroll/approve` | approve puck re-binding/replacement (60 s) |
+| `POST /api/v1/biometric/verify` | test WAV → score/verdict |
+| `POST /api/v1/biometric/devices/{device_id}/lock` | disable/enable lock on device (template kept) |
+| `POST /api/v1/biometric/devices/{device_id}/unbind` | future: delete device voice (Mac pane; puck local phrase primary) |
+| `POST /api/v1/archive/storage/enable {device_id, enabled}` | set puck `archive_storage_enabled` (hub sends `archive.storage.set`) |
+| `POST /api/v1/archive/clear {scope:"mac_local"|"puck_card", device_id?}` | clear active archive (mac_local clears Mac archive/DB/texts; puck_card local clear/epoch) |
+| `GET /api/v1/puck/deliveries/{id}/audio` | puck delivery download (Range/ETag, puck_token, puck_card mode); `/api/v1/prompts/{id}/audio` remains Client\|Hermes |
+| `/api/v1/status` | `biometric`, `archive{mode,puck_id?,capability{},enabled,reason}` |
+| Removed | `/api/v1/biometric/transfer`, `/transfers`, `/adapt` |
 
-### 8.3 Database migrations
-- `prompts`: add `biometric_status TEXT` (`verified|partial|none|disabled|error|NULL`), `biometric_coverage REAL`, `biometric_score REAL`, `biometric_foreign_ms INTEGER` (optional).
-- `voiceprints` table: `voiceprint_id PK, speaker, source_kind, device_id, model, model_sha256, dim, embedding BLOB, threshold REAL, enrolled_at_ms, checksum, reference_path, active, origin TEXT DEFAULT 'enrolled', parent_voiceprint_id TEXT NULL, transferred_from_source TEXT NULL, transferred_from_device_id TEXT NULL, transferred_at_ms INTEGER NULL`.
-- `transfers` table: `transfer_id PK, from_voiceprint_id, target_source_kind, target_device_id, state pending|offered|accepted|declined|failed|timeout|expired, created_at_ms, updated_at_ms, error`. `puck_deliveries` add asset type `ref` unchanged; reference audio push still separate from vector transfer (vector only goes over WS/HTTP; audio reference syncs via TF queue).
-- `puck_deliveries`: `delivery_id PK, prompt_id/voiceprint_id, asset, format, local_date, filename, text_entry, sha256, size_bytes, state pending|delivered|failed, attempts, created_at_ms, delivered_at_ms, last_error`.
-- Prompt API DTOs add optional biometric fields (protocol crate update).
-
-### 8.4 CLI
-`voice-input-server biometric` subcommands:
-- `model fetch|verify` (download/pin ONNX + manifest; offline install)
-- `analyze --wav ... --source ... --device-id ... --out voiceprint.json` (offline analysis/fallback; also useful for tests/re-fingerprint)
-- `verify --template voiceprint.json --wav test.wav`
-- `show --template voiceprint.json`
-- `enroll-upload` optional CLI equivalent of HTTP upload.
+### 8.3 DB migrations
+- `voiceprints`: as §4.4; `prompts`: biometric_status/coverage/score/foreign_ms/archive_location; `puck_deliveries`; `archive_settings` (mode, archive_puck_id, backfill flags); no `transfers`.
 
 ---
 
-## 9. TF archive push-back design
+## 9. Dual archive storage strategy (summary; full details `04`)
 
-### 9.1 Queue creation
-- When a prompt finalizes and its FLAC archive exists (puck stereo 16k, or Mac/Windows original-quality FLAC), hub enqueues `archive` delivery for every online-or-later puck target with TF card sync enabled. Proposed: all finalized prompts (any source) are queued so the puck card holds all voice recordings; text line generated in Mac archive format (`[YYYY-MM-DD HH:MM:SS] текст` or failed marker). If only puck prompts should be synced, config flag `sync_all_sources=false` — TODO confirm.
-- Enrollment completion enqueues `ref` delivery with reference FLAC + `enroll.json` (metadata: voiceprint_id, sentences, device_id, model sha, date).
-- Delivery rows persist in DB; created transactionally with archive/voiceprint readiness; idempotent (unique prompt_id+asset).
-
-### 9.2 Delivery flow (puck side)
-- On WS connect after `hello_ok` (or when hub pushes `archive.pending`), puck receives pending items; ArchiveSyncManager (State: `Idle → Fetching → Writing → Verifying → Acking → Idle/Error/Retry`) processes one item at a time in a low-priority task on core 1:
-  1. Check ledger `/voiceinput/.sync.json`: if delivery already stored and final file exists with matching SHA-256 → skip to ack.
-  2. HTTP GET with Range resume from existing `*.part` (chunk 4–16 KB, direct write to FatFS temp `final.part`), incremental SHA-256 (mbedTLS).
-  3. On complete: fsync, rename to final path (`/voiceinput/archive/YYYY-MM-DD/HHMMSS_<prompt_id>.flac` or `/voiceinput/biometric/ref/<id>/enroll.flac`); for archive also append/ensure text line in daily `transcriptions.txt` atomically (write temp/append+fsync; ledger flag `text_synced`), then update ledger `stored`.
-  4. Send `archive.ack stored` over WS; hub marks `delivered`; on error send `archive.ack error` with reason and keep queue pending/retry with backoff on next connect/wake/card-present.
-- Idempotency: unique delivery_id/prompt_id + ledger + SHA verify; duplicate notifications harmless. If final file exists with wrong sha → replace via temp; partial `.part` resumed via Range (ETag from hub).
-- Hub retention: do not delete/replace server archive before delivery ack (config `retention_until_puck_delivered=true` / grace) so card can catch up; queue attempts persisted.
-- Card absent/full/error: skip downloads, ack error (`card_missing`/`card_full`/`write_error`), keep queue pending; screen notice optional (TODO). Card removal during write: temp file invalid; retry whole/partial next time; no audio/key impact.
-
-### 9.3 Concurrency with dictation and immediate next prompt
-- Audio capture/uplink always higher priority: ArchiveSync task runs at low priority; during active prompt (recording/streaming) downloads are paused/throttled (`pause_archive_download_during_prompt=true` default) and resume via Range after prompt ends/finalizes; if a new prompt starts mid-download, manager pauses after current chunk (≤16 KB) and resumes later. No shared state with audio pipeline; no audio buffer used for sync; separate small buffers/PSRAM optional 8–16 KB.
-- Prompt finalization concurrently: hub allows 1 active prompt + ≤2 background finalizations; push-back starts only after archive FLAC ready (finalize done); new prompt may start immediately (button/command) while previous finalizes/queues; hub queues sequentially; puck can record new prompt while old archive downloads in background. Tests: immediate double-prompt scenario (stop → new start within 100 ms) with archive queue/delivery and audio integrity.
-- Wi-Fi bandwidth: uplink 64 KB/s payload; FLAC download tens of KB/s average (60 s prompt ~2 MB in <1 s at LAN speeds; throttled to e.g. max 1–2 MB/s). If Wi-Fi unstable, pause download; uplink frames priority queue; audio periodic buffer/resume unchanged.
-- Sleep/power: on battery deep sleep interrupts HTTP; partial `.part` + Range resume on next connect; queue persists on hub. On USB/home idle download typically completes fast. Screen stays awake while finalizing as existing behavior; download continues in background even if screen off (awake states) or resumes on wake.
-- Sync ledger format (example):
-```json
-{"schema":1,"deliveries":{"<delivery_id>":{"asset":"archive","prompt_id":"...","sha256":"...","path":"archive/2027-01-01/123456_<id>.flac","state":"stored","text_synced":true,"stored_at_ms":...}}}
-```
-Atomic write tmp+rename; size small (1 delivery ~200 B; thousands ~hundreds KB max; prune/rotate old entries optionally by date folders).
+- Effective mode from `ArchiveStoragePolicy`: `puck_card` iff configured `archive_puck_id` puck has `hardware && supported && enabled` and reachable; otherwise `mac_local`. `supported` = TF hardware && card present && writable FAT32 mount && write-probe && free ≥ `archive.min_free_bytes` (default 256 MiB/5%); false incl. AMOLED no slot, no card, invalid fs, read-only, full.
+- `mac_local` (`LocalArchiveStrategy`): Mac archive stores all prompts all sources; no deliveries; reference hub only. AMOLED/no puck/LCD without card/disabled all use this. Full Mac archive behavior restored.
+- `puck_card` (`PuckCardArchiveStrategy`): all finalized prompts all sources queued; FLAC lossless layout/ledger/sha/ack/Range; optional explicit-enable backfill of existing Mac archive (`archive.backfill_on_enable=true` default; never on mere connect); optional delete local Mac audio after ack (`delete_local_after_puck_ack=true`); reference pushed to TF (`pushback_include_ref=true`); local offline clear on puck with epoch sync; retention until ack; pause during prompt; multi-puck via `archive_puck_id`.
+- Fallback: card removed/invalid/full/disabled/offline → switch `mac_local` for new prompts; old card-only audio remains on card (no auto rehydration), Mac DB/text remains; status/notice. On valid card return & enabled=true → resume `puck_card` (no repeated dialog).
+- Dialog/capability: capability false→true while `enabled=false` → Mac UI dialog «Карта памяти готова. Включить хранение архива на шайбе?» [Включить]/[Позже]; enabling stored on puck NVS; puck settings row primary; AMOLED row disabled «Недоступно — нет слота карты»; no dialog for AMOLED/no_slot.
+- Clear archive: `mac_local` → Mac pane clear removes Mac audio/text/DB entries; `puck_card` → puck settings local offline clear `/voiceinput/archive/*` + epoch; Mac pane may mirror online. Voice key/template not touched by archive clear.
 
 ---
 
-## 10. Puck compute budget, task design and GoF roles
+## 10. Puck firmware architecture (flavors & GoF)
 
-### 10.1 Planned task/core allocation (to validate in P0/P1)
-| Core | Task | Priority | Notes |
-|---|---|---|---|
-| Core 1 | Audio capture I2S DMA + frame assembly | high (~12) | 16 kHz stereo frames 20 ms; never blocked by UI/SD |
-| Core 1 | ArchiveSync (HTTP download + FatFS + SHA) | low (3–4) | Pause during active prompt; chunk writes; yields; small buffers |
-| Core 0 | NetClient Wi-Fi/WS | ~8 | Sends audio frames priority; JSON messages; enrollment stream |
-| Core 0 | LVGL UI task (esp_lvgl_adapter) + animations + teleprompter | ~5 | Dirty-area rendering; 30 fps target; micro-animations 60 fps |
-| Core 0 | Touch/buttons/IMU/power monitor/CLI | low | Existing plan roles |
-- Memory: LVGL draw buffers internal ~23 KB (2×16 lines RGB565); PSRAM budget existing ~5 MB (LVGL assets/fonts ~0.5–1 MB, 60 s unsent audio 3.84 MB, pre-roll 128 KB, stacks) + archive download small buffers; LittleFS partition 64–256 KB for key. No big new allocations.
-- UI rendering guidelines: circular safe layout; Cyrillic subset font; sentence words as per-word labels/objects (or styled spans) highlighting via style change on word bounds; animations via LVGL arcs/opacity/small objects with partial invalidation; no full-screen redraws/blur; state transitions short (~200–300 ms); log FPS/frame times in diagnostics and benchmark.
-- Stress benchmark (P0/P1, mandatory): audio streaming at 20 ms frames + complex animation + teleprompter highlight updates + background archive download to SD + touch/Wi-Fi events; measure LVGL FPS/frame time, audio drop count, SD write throughput/latency, heap/PSRAM, Wi-Fi retries, power. Acceptance target: no dropped audio frames; ≥30 fps standard animations (≥25 fps floor), 60 fps light micro-animations where feasible. If insufficient: pause download tighter, reduce visual complexity/update rate, or fall back to lighter animations; live WAV recording remains fallback Strategy for archive.
-
-### 10.2 Puck firmware components (C++17, GoF roles; integrate into planned structure)
-New `components/puck_biometric/` and `components/puck_archive/` (+ UI hooks in `puck_ui`, net hooks in `puck_net`):
-| Class | GoF role | Responsibility |
-|---|---|---|
-| `IKeyStore` (`LittleFsKeyStore`) | **Strategy/Adapter** | Atomic read/write `/biometric/owner.vp`, validate checksum/schema/model |
-| `KeyValidator` | Chain/Pure | Validate imported voiceprint JSON/base64/dim/norm/sha |
-| `EnrollmentSession` | **State** | Idle→Connecting→Prompt(i)→Reading→Saving→Success/Error; drives teleprompter UI and audio stream |
-| `TeleprompterModel` | Value/Model | Sentences/words, highlight states (unread/current/read), advance logic from `enroll.progress` |
-| `TeleprompterUi` | **Observer** | LVGL word objects + highlight rendering for progress events |
-| `BiometricProtocolAdapter` | **Adapter** | Encode/decode `biometric.read/key/updated/state/result`, `enroll.*`, `archive.pending/ack`; cJSON RAII |
-| `ArchiveSyncManager` | **State** | Delivery lifecycle, pause/resume, retry/backoff, ledger update |
-| `ArchiveDownloader` (`EspHttpDownloader`) | **Adapter** | HTTP GET Range, chunked to temp file, incremental SHA-256 |
-| `ICardStore` (`FatFsCardStore`) | **Strategy/Adapter** | Mount/lease TF, temp/final files, daily transcriptions append, ledger, unmount |
-| `PromptAnimationController` | **State/Observer** | Idle/sleep, PromptActive(Owner/Foreign/Silent), Enrollment, Red-cross overlay animation synced to `biometric.state`; no animation in ambient idle |
-| `BiometricService` | **Facade** | Thin coordinator injecting collaborators; no god-object |
-- Enrollment teleprompter expected text comes from hub (`enroll.text`), so firmware stores no Russian prompt config beyond display font.
-- `hello` capability and key import after `enroll.done` update NVS flags; key read served from RAM cached file.
-- TF card optional: mount on demand/insert detection; if absent, enrollment/archive state handles gracefully.
-
-### 10.3 Server modules (Rust, `server/src/biometric/` etc.)
-| Module/type | Role | Responsibility |
-|---|---|---|
-| `model.rs` | Manifest/Repository | Pinned ONNX path, sha, version, dim |
-| `fbank.rs` | Adapter/Pure | Kaldi-compatible fbank80+CMVN parity with Python reference |
-| `embedder.rs` — `trait SpeakerEmbedder` | **Strategy/Adapter** | `embed(window) -> Result<Embedding>`; `OnnxCampplusEmbedder` single worker actor; `MockEmbedder` |
-| `template.rs` | Value | Voiceprint validation, checksum, centroid, base64 |
-| `store.rs` — `VoiceprintRepository` | **Repository** | Files + SQLite voiceprints; reference paths |
-| `encoder.rs` / `alignment.rs` | Pure/State | Enrollment word alignment (normalize, monotonic fuzzy match, sentence advancement, progress generation) |
-| `enrollment.rs` — `EnrollmentService` | **State/Service** | Online enrollment sessions per device: text send, live ASR stream routing, progress events, finish/embedding/key/reference enqueue |
-| `gate.rs` — `SegmentGate` | **State** | Window embedding schedules, owner mask, word filtering, hysteresis, `biometric.state` transitions, final summary |
-| `command_gate.rs` | **State/Strategy** | Verify command phrase speaker before accepting start/stop/auto_enter; suppress duplicate candidates |
-| `policy.rs` — `BiometricPolicy` | **Strategy** | Fail-open/fail-closed, thresholds/margins |
-| `pushback.rs` — `PushbackQueue` | **Repository/State** | DB deliveries, pending payload, ack handling, retention |
-| `events.rs` | **Observer** | Emits `biometric.state/result`, `archive.pending` to routing/WS |
-| `cli.rs` | Command | `biometric model/analyze/verify/show` |
-Integration points: `audio/commands.rs` command FSM hooks; `engine/feed.rs` word stream + audio windows → segment gate; `engine/finalize.rs` filtered text/status/DB + queue enqueue; `ws.rs` new messages; `routing.rs` events to puck/target client; `config.rs` `[biometric]`, `[biometric.enrollment]`, `[archive_card]`; `state.rs` runtime status; `models.rs`/`db` migrations.
+- Repo layout per `04` §4: `device_s3/firmware/{board_api,app_core,ui_common,flavors/lcd_1_85b,flavors/amoled_1_75c,main}`; CMake `BOARD_FLAVOR` selects flavor; builds `voiceinput-puck-lcd` and `voiceinput-puck-amoled`.
+- Common `app_core`: AppController, AudioPipeline (ES7210 stereo 16k, frames 20 ms), NetClient/WS codec, EnrollmentSession/TeleprompterModel/Ui (shared LVGL), PromptAnimationController (`IDisplay` theme profile; dark AMOLED animations), BiometricKeyStore (NVS envelope validation), ArchiveSyncManager (used only when strategy `TfCardArchiveStorage` reports supported+enabled), SettingsModel/power/button FSM per interfaces. No board `#ifdef` in common logic.
+- `board_api` interfaces (**Adapter/Strategy**): `IDisplay` (init/show/hide/brightness/sleep/wake/even-area contract/theme profile), `ITouch`, `IImu` (WoM), `IPowerMonitor`, `IArchiveStorage` (`status()` capability, mount/probe/write/delete/ledger), `IPins`.
+- `lcd_1_85b`: old PINMAP; `TfCardArchiveStorage` (SDMMC 4-bit, FAT32 probe, free space, write/read ledger); ST77916/CST816S/BQ27220/ETA6098/PCF85063/QMI8658A adapters. `archive_storage.hardware=true`; runtime supported depends card.
+- `amoled_1_75c`: PINMAP_AMOLED; CO5300 display (brightness 0x51, ACL, even coordinates, 50-line PSRAM double buffer, dark theme, brightness limit, SLPIN/DSTBON, init delays 600+600 ms/SLPOUT 120 ms—audio starts before screen), CST9217 touch (GPIO11/2 mirror), AXP2101 power (STATUS1 bit5 USB detect, percent 0xA4, VBAT/VBUS/VSYS, ALDO1 MIC, charge config), QMI8658C INT1 GPIO21; `NoTfArchiveStorage` always `{hardware:false,supported:false,enabled:false,reason:"no_slot"}`; settings row disabled. 32 MB flash/NVS key fits.
+- UI/animation budgets: shared UI but AMOLED dark-first (black background, thin local glowing ring/cross, green efficient, compact red cross, no full-screen flashes), 466×466=1.676× pixels/LCD full-frame 434 KB vs 259 KB, 30 fps baseline/60 fps light, stress benchmark both flavors (audio+Wi-Fi+animation+teleprompter+sync); LCD 16-line internal vs AMOLED 50-line PSRAM buffers; AMOLED init/first-frame latency measure. Legacy LCD BSP vs esp_board_manager AMOLED BSP wrappers in flavor BSP folders; IDF common 5.5.5 preferred (LCD plan 5.5.4 conflict—verify/fallback separate).
+- Per-flavor test matrix: host tests shared core + each flavor adapters/strategies; on-device P0 for each board incl. wake pins, PMU, display, touch, archive capability, button, stress, power.
 
 ---
 
-## 11. macOS client implementation
+## 11. macOS client changes
 
-- Rust: `biometric.rs` (local folder atomic writes, enrollment WS session orchestration, template restore/delete, test voice HTTP), `commands.rs` new Tauri commands (`biometric_status`, `biometric_enroll_start`, `biometric_enroll_done`, `biometric_test`, `biometric_delete`, `biometric_reveal_folder`), `state.rs` Voice Lock UI state + biometric indicator state (`biometric.state`: owner/foreign/disabled) pushed via `client://state`, `ws.rs`/`app.rs` handle new WS messages and enrollment audio stream, `config.rs` enabled defaults.
-- UI/TS: new Russian "Голосовая блокировка" pane: status card, teleprompter (3 sentences with word highlight spans bound to `enroll.progress`), Record/Done, level meter, test voice, re-enroll, delete, reveal folder; **key transfer section**: list of online devices (e.g., шайба `puck-01`, Windows/другой Mac), button «Перенести голос на шайбу» (starts HTTP transfer, shows pending/offered/confirmed/declined), optional «Проверить голос на шайбе» (short phrase score) and «Адаптировать под микрофон шайбы» (one short phrase); provenance/status labels for transferred/adapted templates; HUD/menu indicator red cross while foreign speech in an active prompt, green when owner verified, neutral idle; existing live preview/text insertion unchanged because server sends owner-filtered preview/text; HUD toast/indicator not blocking typing.
-- **Settings UI redesign (separate work package, see [`03_settings_ui_analysis.md`](03_settings_ui_analysis.md)):** replace `<nav class="tabs"><button>` pill nav with macOS System Settings-style sidebar navigation + grouped rounded cards with label-left/control-right rows, SF-style icons, native-feeling controls/window chrome/vibrancy, dark/light, Russian copy, accessible focus; integrate Voice Lock + transfer controls in sidebar IA; tests/screenshot/manual review. Task list and native-SwiftUI vs Tauri comparison are in file 03; recommended pragmatic path is Tauri restyle with a SwiftUI prototype decision gate.
-- Tests: Rust unit tests for folder/layout/template validation, enrollment session state, WS event handling, indicator state; UI build (`npm run build`); existing 101 tests stay green; live integration with real server/model (enroll via teleprompter fixture playback, verify, refuse foreign fixture, preview filtered, delete/restore).
-
-Windows client: same contract, folder `%APPDATA%\com.alex.voiceinput\biometric\`, WASAPI enrollment stream, tab UI, HUD; later milestone after Windows client core.
+- Voice Lock pane (Russian): status card/lock states/mode; teleprompter enrollment + highlight; «Проверить голос»; «Отключить замок на этом Mac»; «Удалить голос с этого Mac» (per-device, confirmation sheet); explicit «Восстановить из папки»; reveal folder. Remove transfer device list/buttons/approval lineage; keep enrollment replacement approval row (`enroll.approve`). No advisory wording by default.
+- Archive pane/storage UI: status mode `mac_local` vs `puck_card` + device/card capability/free; toggle mirror of puck `archive_storage.enabled`; dialog on `supported false→true && enabled=false` (LCD card ready) [Включить]/[Позже]; fallback warning when supported goes false/offline; AMOLED row «Шайба AMOLED — нет слота карты, архив на Mac»; «Очистить архив» per active mode; reveal folder. Existing archive upload (`archive_ring` original quality FLAC → server) unchanged; server policy decides storage/deletion.
+- Dock click fix: `handle_reopen` selects this Mac and shows/unminimizes/focuses settings window (implemented, built/installed/restarted; docs updated; uncommitted).
+- Settings UI redesign U1 per `03` (+ §9 revision): sidebar groups (Обзор, Сервер, Голос и ввод, Voice Lock, Архив, Права, Общие, Диагностика), grouped cards, native-feeling controls, dark/light, accessibility; no buttons-as-tabs.
 
 ---
 
-## 12. Configuration defaults
+## 12. Configuration defaults (server `$DATA/config.toml`)
 
-Server `$DATA/config.toml`:
 ```toml
 [biometric]
 enabled = true
 model = "campplus_voxceleb_v1"
-policy = "fail_open"              # future: fail_closed
-threshold = 0.40
+policy = "fail_open"            # fail_closed reserved
+threshold = 0.40                # placeholder until B8 calibration
 reject_margin = 0.05
+threshold_cmd = 0.40
 window_ms = 1500
 hop_ms = 1000
-min_speech_ms = 600
-consecutive_flip = 2              # windows to flip owner<->foreign for parsing; fast_red option
-command_gate_margin_ms = 400      # audio margin around command phrase for speaker check
-strict_segment_gate = true        # only emit owner-verified words (default)
-send_state_throttle_ms = 200
-archive_rejected = true           # keep full prompt audio regardless of foreign speech
+min_speech_ms = 800
+strict_segment_gate = true      # ordered owner-verified emission
+diagnostic_advisory = false     # optional indication-only mode; default off
 
 [biometric.enrollment]
-sentences = [
-  "Сегодня я проверяю голосовую блокировку шайбы и читаю этот текст спокойно и отчётливо.",
-  "Мой голос должен звучать без спешки, чтобы система точно запомнила его характеристики.",
-  "Я говорю обычным голосом, держу шайбу рядом с собой и читаю каждое слово до конца."
-]
+sentences = [3 Russian sentences as before]
 min_read_seconds = 20
 max_read_seconds = 60
+min_speech_ms = 15000
+chunk_min_ms = 1500
+chunk_max_ms = 5000
+chunk_min_cos = 0.55
 sentence_match_ratio = 0.8
 highlight_throttle_ms = 100
+test_phrase_optional = true
+
+[biometric.confirm]
+disable_phrase = "Я подтверждаю отключение замка биометрии"
+unbind_phrase  = "Я подтверждаю удаление голоса с шайбы"
+confirm_min_speech_ms = 1500
+confirm_phrase_match_ratio = 0.8
 
 [button]
-ptt_threshold_ms = 600            # puck local: short < threshold = toggle; >= threshold = push-to-talk
-button_talk_on_usb = true        # proposed/confirm: toggle+PTT also start prompts on USB (overrides old D18)
+ptt_threshold_ms = 600
+button_talk_on_usb = true
 
-[biometric.transfer]
-enabled = true
-require_confirm = true            # on-screen confirmation on puck / dialog on client
-auto_transfer_offer = true        # offer at connect if target has no valid key and hub has owner template
-confirm_timeout_ms = 20000
-defer_if_busy = true              # defer offer while target is recording/streaming; retry after prompt
-offer_ttl_ms = 300000
-prefer_base_template = true       # prefer base enrolled template over adapted/transferred when offering
-optional_verify = true            # offer short ~5-8s verification on target (score shown)
-optional_adapt = true             # offer one-phrase ~8-10s adaptation; not mandatory
-
-[archive_card]
-pushback_enabled = true
-sync_all_sources = true           # proposed: Mac/Windows prompts too (TODO confirm)
+[archive]
+mode = "auto"                   # auto -> mac_local unless archive_puck config enabled; mac_local | puck_card override
+archive_puck_id = ""            # set when user enables puck card storage
+min_free_bytes = 268435456      # 256 MiB (or 5% config)
+backfill_on_enable = true       # explicit enable may copy existing Mac archive; never on connect
+delete_local_after_puck_ack = true
+pushback_include_ref = true     # effective only in puck_card mode
 pause_during_prompt = true
 download_chunk_bytes = 8192
 max_download_bytes_per_sec = 2000000
 retention_until_puck_delivered = true
+card_poll_interval_ms = 1500    # LCD awake mount probe/card polling
 ```
-Client config: `biometric.enabled=true`, optional threshold override, folder path derived from app data dir; prompt strings from hub config.
+
+Client config: Voice Lock/Archive UI state only; no key-transfer fields. AMOLED has no server config change; capability runtime.
 
 ---
 
 ## 13. Milestones
 
-| # | Scope | Deliverables / DoD |
+| # | Scope | DoD |
 |---|---|---|
-| **B0 — Research & decisions (done)** | Benchmark, landscape, compute/rendering/TF push-back analysis, Q&A decisions, this plan | Docs in `Biometric log/`; confirmed decisions in README |
-| **B1 — Contracts** | Protocol messages/fixtures (`biometric.*`, `enroll.*`, `archive.*`, hello capability, `audio.begin` enrollment marker, `button` gesture extension), schemas (`voiceprint.json`, TF layout, sync ledger), error codes, DB migrations, config defaults; update canonical plans `план работы/protocol|server|device_s3|mac-client` + knowledge, **removing old `button_long_press_ms` local-action clauses and PRE_ARMED screen-on clause** (B-D16/B-D17) | Protocol crate + golden fixtures + C++ parity spec; `cargo test`/fmt/clippy green |
-| **B2 — Hub biometric core** | Model manifest/download; Rust fbank+CMVN parity tests; `ort` embedder + Mock; template/centroid/checksum; repository; CLI `biometric analyze/verify/show/model`; HTTP voiceprints/config/verify/reference; tests | Unit/integration tests; parity vectors (Python reference); measured Rust RSS/latency recorded |
-| **B3 — Hub runtime gating** | SegmentGate integration into prompt audio/ASR words; filtered preview/final text; `biometric.state`/`biometric.result`; commands gate in commands FSM (owner-only start/stop/auto_enter); ambient vs button semantics; **button FSM for toggle/PTT events (`down`/`up` gesture, latch, stop-on-next-press)**; DB statuses; fail-open matrix; tests incl. mixed-speaker fixtures | Existing 93 server tests green + new; mock-flow: owner words only, foreign filtered, animation state events, owner start/stop accepted, foreign start ignored (no prompt/state), foreign stop ignored, button phrases ignored; button tests: short press latches toggle until next press, long hold releases→PTT stop, both start on down, toggle-latched next press stops, no long-press cancel |
-| **B4 — Hub enrollment teleprompter** | EnrollmentService online WS session; live ASR alignment/fuzzy matcher/progress; embedding finish; reference storage; voiceprint creation; `enroll.*` messages; HTTP upload fallback; tests (fixture speech vs expected sentences, pacing, misreads, manual finish) | Tests green; e2e mock enrollment returns valid key; reference file stored |
-| **B5 — Hub push-back queue** | `puck_deliveries` table/queue; pending notification; HTTP Range/ETag downloads; ack handling; retention rule; immediate-next-prompt and reconnect scenarios; tests | Tests: queue created at finalize/enrollment; ack idempotent; range resume; retention; concurrency with active prompt; MockPuck downloads FLAC and verifies sha |
-| **B6 — macOS client Voice Lock** | Russian tab, teleprompter enrollment via WS (`enroll.*`), local folder, test/delete/re-enroll/reveal, HUD red/green indicator from `biometric.state`, owner-filtered preview already server-side; restore template to hub; tests + build | Existing 101 client tests + new green; `npm run build`; live integration with server/model (fixtures) |
-| **B7 — Puck firmware** | Preceded by P0/P1 hardware gate + **stress benchmark** (§10.1). `puck_biometric` + `puck_archive` components; internal key store/import; enrollment teleprompter UI (Cyrillic, highlighting); green/red animation + red-cross overlay; WS handlers (`biometric.read/key/updated/state/result`, `enroll.*`, `archive.pending/ack`); TF mount, Range download/write/sha/ledger/transcriptions; **button gesture FSM (press-down start, toggle latch / PTT release stop, threshold config) and power/wake updates (battery no ambient, WoM PRE_ARMED screen-off, PRE_ARMED timeout, wake→button)**; host tests + on-device checklist | Host tests + on-device: key persists reboot/sleep; teleprompter highlight playback; animations ≥30 fps in stress benchmark no audio drops; push-back writes FLAC+transcriptions; card absent/full retry; button toggle/PTT gestures verified (threshold ~600 ms, no lost first words); WoM pick-up wakes pre-armed with screen off until button; battery no ambient capture; no regressions |
-| **B8 — Calibration & polish** | Real owner/impostor/noise/distance calibration per device; threshold update; mixed-speech test tuning; **transfer vs same-device template calibration experiment (§13.5 research report)**, optional adaptation evaluation; docs/knowledge/memory; Windows parity contract ready; TODOs reviewed | Calibration table (transferred vs enrolled FRR/FAR, thresholds); defaults finalized; docs updated |
-| **B9 — Key transfer (provisioning)** | Hub `transfers` table/service, best-template selection, queue/offer/confirm/timeout; WS `biometric.transfer.request/offer/result`; HTTP `/api/v1/biometric/transfer`, `/transfers`, `/adapt`; linked voiceprint records (`origin`, `parent`); puck transfer confirm UI/import/ack + optional verify/adapt; Mac tab transfer buttons/status + client folder manual transfer; tests | Tests: enroll once on mac_mic → transfer to MockPuck/mock client → confirm/accept → key stored/validated/checksum; decline/timeout/busy/model mismatch/corrupt checksum/overwrite confirm; linked registry record used for target gating; no text re-read required; optional one-phrase adapt creates linked template; no regressions |
-| **U1 — Settings UI redesign (macOS System Settings style)** | Expected output of [`03_settings_ui_analysis.md`](03_settings_ui_analysis.md) research tasks R-UI-1..6 and implementation tasks 1–11: sidebar navigation (no buttons-as-tabs), grouped cards/rows, window chrome/vibrancy, Voice Lock + transfer panes, validation/accessibility, tests/screenshots; optional SwiftUI prototype decision gate | UI task list/tokens/IA; redesigned settings window build + screenshot review (light/dark); existing client tests + new UI tests + `npm run build` green; manual macOS review passed; docs updated |
-
-Dependencies: B1→B2→B3→B4→B5; B6 can start against mock endpoints after B1/B4 contracts; B7 after firmware base P0–P4 and stress benchmark; B8 after real devices.
+| **B0 — Research/decisions (done)** | Research, GLM review, user decisions, AMOLED variant research | Docs `Biometric log/` + `device_s3/hardware/...` |
+| **B1 — Contracts** | Protocol crate/fixtures/error codes/DB migrations/config; add `archive_storage` capability + `archive.storage.status/set/changed`, enrollment/test/button/lock/key messages (remove transfer); per-device delete/unbind/disable; storage policy fields; update canonical plans/knowledge per audit in 04 | Protocol tests/goldens + C++ parity spec; fmt/clippy |
+| **B2 — Hub biometric core** | model manifest/fetch; Rust fbank/CMVN parity; `ort` embedder + Mock; envelope template/validation/centroid; registry/repository; CLI `biometric model/analyze/verify/show` (no transfer CLI); HTTP voiceprints/test/approve/reference; tests | Unit/integration tests; parity; Rust RSS/latency recorded |
+| **B3 — Hub runtime gating + enrollment** | Segment mask gate integrated into prompt audio/ASR words; filtered preview/final/status; `biometric.state/result/lock`; exact-span command gate; USB button priority/button FSM toggle/PTT; enrollment teleprompter service/progress/quality gate/key delivery; disable/unbind voice-confirm test purpose; auth replace/approve; fail-open matrix; DB | Existing server tests + new; mock-flow same/diff speaker; command/button/USB priority tests; enrollment fixture tests; per-device delete/disable/unbind tests |
+| **B4 — Hub archive storage strategies** | `ArchiveStoragePolicy` + `LocalArchiveStrategy` + `PuckCardArchiveStrategy`; `archive_storage` tracker/messages/endpoints; capability false→true dialog signal; mode fallback; explicit-enable backfill; conditional delete-local/ref/clear/epoch; per-device clear; push-back queue active only puck_card; tests with MockPuck (LCD) + MockAmoled (no TF) | Tests: AMOLED always mac_local no deliveries; LCD supported rules simulate insert/remove/full/format; enable/disable/fallback/backfill/no-copy-on-connect; ledger/ack/clear epoch; HTTP Range/puck endpoint; retention; concurrency immediate prompt |
+| **B5 — macOS client Voice Lock + Archive UI** | Russian Voice Lock pane (enroll teleprompter, test, disable/delete this Mac, restore, folder; no transfer/global unenroll); Archive pane storage status/capability dialog/enable/fallback warning/clear; HUD indicators; Dock fix docs/tests; API integration | Existing 101 tests + new UI tests; npm build; live integration with real server/model (fixtures); delete/restore; capability dialog simulation |
+| **B6 — Puck firmware flavors** | Preceded by P0 hardware validation for both boards + stress benchmarks. Create shared repo/flavors (`board_api`, `app_core`, `ui_common`, `flavors/lcd_1_85b`, `flavors/amoled_1_75c`); shared protocol/UI/enrollment/animations; LCD drivers + TfCardArchiveStorage capability; AMOLED CO5300/CST9217/AXP2101/QMI8658C + NoTfArchiveStorage (settings unavailable); key NVS/enroll/disable/unbind phrases; button USB priority/toggle/PTT; power/WoM per flavor; archive sync LCD only; teleprompter/animation dark AMOLED; host + on-device checklist | Host tests both flavors; on-device: LCD key/archive capability/insert-free dialog signal/power-button/USB/toggle/lock confirm phrases/stress; AMOLED display dark animation/audio-first/first-frame timing/PMU/USB detect/wake pins/no TF capability false/settings disabled/stress/power; both key persist and voice flows |
+| **B7 — Calibration & polish** | Real owner/impostor/noise/distance calibration both device mics; thresholds update; AMOLED power/FPS measurements; docs sync (`01_research`, canonical plans/knowledge per audit); memory; TODOs review | Calibration table; thresholds finalized; stress/power results; all tests green |
+| **U1 — Settings UI redesign** | Research tasks R-UI-1..6 + implementation 1–11 in `03` + revision §9: sidebar navigation (no buttons-as-tabs), grouped cards, window chrome/vibrancy, Voice Lock + Archive storage panes/dialogs, accessibility, screenshots light/dark, optional SwiftUI prototype gate | Tokens/IA; redesigned window build; existing client tests + new UI tests + npm build; manual macOS review; docs updated |
 
 ---
 
 ## 14. Test plan and acceptance criteria
 
-### Unit/contract tests
-- Protocol: serialize/deserialize/golden fixtures for all new messages, unknown-field tolerance, error codes; C++ host decode parity.
-- Template: base64/float32/norm/checksum/validation/centroid/invalid; tamper rejection.
-- Fbank/embedder: Python-vs-Rust parity vectors; determinism; timeout fail-open; MockEmbedder behavior.
-- Alignment: token normalization, Levenshtein matching, monotonic pointer, skips/misreads, sentence ratio thresholds, progress throttling, manual finish/auto finish.
-- SegmentGate: owner/foreign/uncertain windows, hysteresis, owner mask, word inclusion by timestamps, boundary behavior, mixed-speaker timeline fixtures, state transitions, final summary statuses (verified/partial/none/disabled/error).
-- CommandGate: owner/foreign command spans, duplicate candidate suppression, owner-only stop/auto_enter, ambient idle silence (no state events/no prompt on owner speech without start phrase), button mode command disabled.
-- PushBackQueue: enqueue/dedupe/ack/idempotency/retry/retention, retention concurrency.
-- Key transfer: offer/confirm/accept/decline/timeout/busy resume, model mismatch/corrupt checksum rejection, overwrite confirmation, linked voiceprint record creation/provenance, auto-offer when target has no key, pending queue on offline target, optional verify/adapt endpoint/templates, cross-source template selection (no silent fallback).
-- Policy matrix table tests.
-
-### Server integration (mock flows + real model tests optional)
-- Puck ambient: owner «начало промпта» → prompt starts, green state; foreign chatter → red state, no words; owner resumes → green, words appended; owner «конец промпта» stops; foreign «конец промпта» ignored.
-- Puck ambient idle: foreign «начало промпта» → no prompt, no screen wake/state event; owner speech without start phrase → no prompt/state.
-- Button mode: press-down starts recording; short release latches toggle (continues to next press); long hold (≥threshold) is PTT and stops on release; toggle-latched next press stops; phrases ignored; foreign speech only → red, empty text/status none; owner speech parses.
-- Power/wake: battery mode rejects capture/commands (`battery_policy`), prompts only by button; WoM/pre-arm wakes with screen off/no recording; screen/record on button press; timeout returns deep sleep; USB ambient unaffected.
-- Mac mic: hotkey prompt mixed-speaker fixture → preview contains only owner words; `biometric.state` events; commands owner-gated.
-- Enrollment: mock ASR alignment fixture drives progress events; finish returns valid key; reference stored/queued.
-- Push-back: finalize enqueues; MockPuck downloads with Range, verifies sha, acks; ack idempotent; pause during new prompt; reconnect resumes; retention holds until ack.
-- Fail-open: no key/invalid key → all speech parsed, no red, no blocking.
-- Regression: existing 93 server tests, 26 protocol, 101 mac-client tests green; fmt/clippy.
-
-### Client tests
-- Local folder atomic write/read, template validation/restore/delete; enrollment session state machine; teleprompter model updates from progress fixtures; indicator state; WS message handling.
-- UI build (`npm run build`).
-
-### Puck host/on-device tests
-- Host C++: JSON codecs vs fixtures, KeyValidator/import atomic logic, TeleprompterModel highlighting, EnrollmentSession state, AnimationState transitions, ArchiveSyncManager state, ledger, WAV/FLAC byte writing (FLAC opaque write only), transcriptions append.
-- On-device: key persist across reboot/sleep, key read over WS, enroll teleprompter highlight with real hub, green/red animation + red cross visible, TF mount/download Range/sha/ledger/transcriptions, card absent/full/removal during write, immediate new prompt while old download active, button toggle/PTT gestures (no lost first words, threshold, next-press stop), battery no ambient + WoM PRE_ARMED screen off then button wake, **key transfer offer screen confirm/decline/replace/timeout/busy defer and atomic import**, optional one-phrase verify/adapt on puck, stress FPS/no dropped audio, power draw.
-
-### Acceptance criteria
-1. Ambient: owner-only start/stop works; foreign command/chat/idle owner speech causes no screen wake/prompt/animation; during prompt foreign speech not parsed + red animation; owner resumes → green + parsing; full audio archived; text only owner segments.
-2. Button: press-down starts immediately; short press = toggle until next press; long press = PTT stop on release; no local sleep/mute action on long press; phrases ignored; same segment gating. Battery: no ambient; WoM pre-arm wakes audio/Wi-Fi with screen off, screen+record only on button press.
-3. Enrollment: puck teleprompter 3 Russian sentences read once with word highlighting; finish produces key stored internally; TF optional; reference queued to card.
-4. Mac tab: teleprompter enroll, folder, test/delete; segment-wise indicator; owner-filtered preview/text; commands owner-gated.
-5. Key read at every connect; no key/invalid → fail-open works any voice, no permanent badges.
-6. Push-back: finalized prompt archive appears on TF in Mac-like layout as FLAC lossless + daily transcriptions line; SHA verified; idempotent; immediate next prompt no audio glitches; reconnect/sleep resumes; retention until ack.
-7. Resources: hub added RSS ≤150 MiB, idle CPU ~0%, recording ≤5% one core, no GPU; puck stress benchmark meets ≥30 fps standard animations/no dropped audio, memory within budget.
-8. Calibration: threshold tuned owner/impostor per device; documented FRR/FAR; docs updated; all tests green.
-9. Key transfer: enrolling once on MacBook allows transferring the key to puck-01 (and later Windows) with on-screen/tab confirmation; no re-reading of the 3-sentence text; target stores/validates key and hub uses linked per-source transferred template; decline/timeout/busy/model mismatch/overwrite handled; optional short verify/adaptation works; hardware calibration compares transferred vs enrolled accuracy.
-10. Settings UI: configuration UI follows macOS System Settings style (sidebar, grouped cards, label-left/control-right, no pill buttons-as-tabs), includes Voice Lock + transfer controls, works in light/dark and passes accessibility/manual review (see `03_settings_ui_analysis.md`).
+- Protocol fixtures (archive_storage fields/status/set, lock/key/delete, enroll/test disable/unbind, button gestures; removed transfer absent); unknown-field tolerance; C++ parity.
+- Template envelope/checksum/centroid/norm/invalid; hub auto-register self-contained puck key on fresh DB.
+- Mask: mixed-speaker timeline fixtures (owner→foreign→owner), ordered emission, prior/uncertain/3 s window, boundary remask, `insufficient`, short prompt, statuses; commands exact span owner/foreign, idle no state; USB button priority (button prompt phrases typed as text; button press stops ambient prompt); button toggle/PTT/latches; battery/WoM states.
+- Enrollment alignment/progress/finish/quality statuses; replacement auth voice-check/approve/timeout; disable/unbind phrase flows (ok/score_low/phrase_mismatch/insufficient/failed/timeout/no-key direct/re-enable); per-device delete isolation, no global unenroll, Mac delete direct.
+- Archive dual strategy: AMOLED mock (hardware false/no slot) stays mac_local, no deliveries/dialogs; LCD capability matrix (no card/no slot? supported false; FAT32 write ok free ok → true; write fail/ro/full/format fail → false); false→true sends dialog signal; enable toggles puck NVS/status; mode switches mac_local↔puck_card; fallback on card removal/offline; explicit enable backfill vs no copy on connect; local cleanup after ack conditional; local clear offline epoch; mac_local clear Mac archive; reference only puck_card; multi-puck archive_puck_id; immediate next prompt concurrency; retention until ack.
+- Regression: existing server/protocol/mac tests + npm build; fmt/clippy.
+- Acceptance: fail-open silent no-key/no-lock; enrollment once per device → lock enforcing immediately (no advisory waiting); disable/unbind on puck requires phrase, fails keep state; exact-span stop limitation documented; per-device delete leaves other devices; Mac archive full in mac_local (incl. AMOLED); LCD card-ready false→true triggers enable dialog; enabled → puck_card with push-back; card removal/full falls back Mac for new prompts; connect alone copies nothing; clear archive works offline on LCD puck in puck_card and on Mac in mac_local; AMOLED settings storage row unavailable; firmware builds from one repo two flavor folders; both boards pass key/audio/button/power/UI stress acceptance; settings UI System Settings style.
 
 ---
 
-## 15. Risks and mitigations
+## 15. Risks / future / TODOs
 
-| Risk | Mitigation |
-|---|---|
-| Threshold/real-world accuracy (Russian, puck mic, noise) | Calibration B8; hysteresis; per-device templates; configurable thresholds; fail-open |
-| Teleprompter alignment errors/pacing | Fuzzy monotonic matching, tolerance, manual finish, highlight UX-only |
-| Puck FPS under concurrent load | Dirty-area animations, 30 fps baseline, stress benchmark P0/P1, pause download during prompt, lighter visuals/fallback |
-| Push-back edge cases (immediate next prompt, sleep, card remove/full, dup) | Queue DB, ledger, sha/ack, Range resume, separate low-prio task, audio priority, tests |
-| Word boundary filtering with mixed speakers | Overlap windows, conservative threshold, withheld uncertain tails, mixed-speaker fixtures |
-| Preprocessing parity | Python reference parity tests, pinned sha |
-| Protocol backward compatibility | Optional fields/messages, unknown fields ignored, golden fixtures, C++ parity |
-| Firmware base not built | Hooks planned now; host tests; on-device checklist |
-| `ort` linking/size | Measure B2; fallback sidecar/MLX |
-
----
-
-## 16. TODOs / out of scope
-
-- Button-mode large stop timeouts/auto-stop values (decide later); `button_ptt_threshold_ms` default ~600 ms to tune on hardware; confirm whether button toggle/PTT works on USB (`button_talk_on_usb`, proposed yes) or only on battery; old long-press local action removed.
-- Puck settings screen: enable/disable lock, delete key (requires re-enroll); lock indicator icon/brief first-power notice design.
-- WoM threshold/blanking tuning on hardware; PRE_ARMED timeout/no-follow-up tuning; confirm screen stays off during PRE_ARMED (new clarification overriding older "screen on immediately" clause); confirm touch-wake screen behavior on battery (should touch wake screen without recording, or only button?).
-- Live ticker ("бегущая строка") on puck during dictation — future UI addition using filtered preview text.
-- Threshold calibration UI; fail-closed config semantics.
-- Windows client Voice Lock tab/folder/enrollment (later; contract defined).
-- Anti-spoofing/replay challenge; multiple profiles; template encryption/device binding.
-- Offline TF-card enrollment (no live teleprompter) optional fallback.
-- Confirm push-back of Mac/Windows prompts to puck card (`sync_all_sources=true` proposed) and no-owner-speech transcript marker.
-- Confirm transfer UX: automatic offer on connect vs manual only; confirm required on target (proposed yes); optional verification/adaptation auto-offer vs manual; default template choice; hardware calibration policy (if cross-mic accuracy poor, require short adaptation or full enrollment for puck).
-- Settings UI redesign choice between Tauri restyle and native SwiftUI server-config app prototype (`03_settings_ui_analysis.md` R-UI-3/R-UI-4).
+- Calibration on real voices/noise per device; command span overlap limitation; microphone-domain differences Mac vs puck (no transfer by design; each device enrolls own voice).
+- AMOLED display power/wake/init delay/burn-in/stress; no TF slot limits archive strategy; AXP2101 driver/pin differences; touch/IMU/wake pin remap; IDF/BSP compatibility for both flavors.
+- Dual storage transitions (card removal/full/offline/new puck) and local copy deletion vs backup semantics; explicit-enable backfill; multi-puck owner; card unencrypted/FAT32 single point; local clear epoch sync.
+- Replay/cloning non-goal; future adaptation/diagnostic/anti-spoofing; Windows client later.
+- TODO confirm: backfill_on_enable, delete_local_after_puck_ack, default storage toggle off, card-ready dialog location, min_free threshold/polling, touch wake, button stop timeout, common IDF version; sync stale docs per 04 audit; Dock code commit.
