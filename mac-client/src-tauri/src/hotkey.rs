@@ -25,6 +25,8 @@ pub enum HotkeyEvent {
         via_hold: bool,
     },
     Cancel,
+    /// Пользователь нажал Enter во время диктовки (текст мог быть отправлен из поля ввода).
+    Submit,
 }
 
 impl From<HotkeyAction> for HotkeyEvent {
@@ -340,6 +342,15 @@ impl LogicWorker {
                 if self.capturing {
                     self.finish_capture(raw.keycode, raw.flags, is_modifier_keycode(raw.keycode));
                     return;
+                }
+                let submit_mods = platform_mac::K_CG_EVENT_FLAG_MASK_SHIFT
+                    | platform_mac::K_CG_EVENT_FLAG_MASK_CONTROL
+                    | platform_mac::K_CG_EVENT_FLAG_MASK_ALTERNATE
+                    | platform_mac::K_CG_EVENT_FLAG_MASK_COMMAND;
+                if (raw.keycode == 36 || raw.keycode == 76) && raw.flags & submit_mods == 0 {
+                    if let Some(tx) = &self.actions_out {
+                        let _ = tx.send(HotkeyEvent::Submit);
+                    }
                 }
                 if !self.config.enabled {
                     return;
