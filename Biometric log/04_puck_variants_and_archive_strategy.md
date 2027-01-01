@@ -12,8 +12,8 @@ There are now two puck variants:
 
 | Variant | Display/touch/PMU/IMU | TF slot | Default archive storage |
 |---|---|---|---|
-| **LCD-1.85B** (existing) | ST77916 360×360 + CST816S, BQ27220/ETA6098, QMI8658A, PCF85063 | **yes** (SDMMC 4-bit, `/sdcard`) | Mac archive; **unless** card is ready AND user enabled «Хранить архив на шайбе» on the puck → switch to puck TF storage |
-| **AMOLED-1.75C** (ordered) | CO5300 466×466 AMOLED + CST9217, AXP2101, QMI8658C, no PCF85063 | **no** | **Mac archive always**; connecting it never copies the archive to the puck; the puck settings row/toggle «Сохранять все записи» is **hidden entirely** (2027-01-01 user requirement; no TF slot) |
+| **LCD-1.85B** (existing) | ST77916 360×360 + CST816S, BQ27220/ETA6098, QMI8658A, PCF85063 | **yes** (SDMMC 4-bit, `/sdcard`) | Mac archive; **unless** card is ready AND user enabled "Store archive on puck" on the puck → switch to puck TF storage |
+| **AMOLED-1.75C** (ordered) | CO5300 466×466 AMOLED + CST9217, AXP2101, QMI8658C, no PCF85063 | **no** | **Mac archive always**; connecting it never copies the archive to the puck; the puck settings row/toggle "Save all recordings" is **hidden entirely** (2027-01-01 user requirement; no TF slot) |
 
 - The **Mac app/server is the default/full archive host** again (all prompts from all sources, as when no puck is connected).
 - **Connecting any puck never triggers a whole-archive copy by itself.** Only an explicit enable action in the puck settings (or the dialog below) may switch storage and (per earlier decision, configurable) backfill the existing Mac archive.
@@ -27,7 +27,7 @@ Puck reports an object (in `hello` capabilities, in every status change, and in 
 "archive_storage": {
   "hardware": true,          // flavor has a TF slot: LCD=true, AMOLED=false
   "supported": true,         // TRUE only if: hardware && card_present && mounted(FAT32) && writable && free_bytes >= min_free_bytes
-  "enabled": false,          // user setting stored in puck NVS («Хранить архив на шайбе»); default false
+  "enabled": false,          // user setting stored in puck NVS ("Store archive on puck"); default false
   "card_present": true,
   "mounted": true,
   "writable": true,
@@ -55,7 +55,7 @@ Rules:
 - **Fallback**: if the archive puck becomes offline, loses the card, card becomes unwritable/full (`supported` false) → new prompts use `mac_local` and stay on Mac; mode returns to `puck_card` when supported again. Existing audio already on the card stays there; no automatic re-copy/rehydration from card to Mac.
 - **Multi-puck**: `archive_puck_id` = device on which the user enabled storage; other pucks connect without changing mode. Enabling is per-device; if another puck enables, explicit choice switches archive puck (UI confirmation).
 - **No copy on connect**: connecting a puck (AMOLED or LCD, even with enabled flag) never copies the whole archive by itself. Copying happens only as explicit enable/backfill action in puck settings/dialog (`archive.backfill_on_enable=true` default per earlier Q5 decision; `backfill_background=true`, low priority; set false for strictly new-only). While mode switches back to `mac_local`, old car-only prompts are not auto-copied to Mac; Mac still has text/DB metadata.
-- **Prompt storage while `mac_local`**: Mac archive full (same layout as today); for AMOLED this is permanent. Mac pane shows mode/status and «Очистить архив» for mac_local; when `puck_card`, clearing is done on the puck (local/offline) as decided earlier plus epoch sync, and Mac pane may duplicate the command when online.
+- **Prompt storage while `mac_local`**: Mac archive full (same layout as today); for AMOLED this is permanent. Mac pane shows mode/status and "Clear archive" for mac_local; when `puck_card`, clearing is done on the puck (local/offline) as decided earlier plus epoch sync, and Mac pane may duplicate the command when online.
 
 ### 3.2 Strategy architecture (GoF)
 Server (`server/src/archive/`):
@@ -65,7 +65,7 @@ Server (`server/src/archive/`):
 - `ArchiveStoragePolicy` (**State**): computes effective mode from latest capabilities + `archive_puck_id` + online state; emits events `archive.storage.changed {mode, puck_id, capability}` to WS clients/Mac UI; persisted `archive_puck_id`/mode in config/DB.
 - `ArchiveCapabilityTracker` (**Repository/Observer**): consumes `hello`/`archive.storage.status`, maintains per-puck capability; exposes `/api/v1/status.archive`.
 - `ArchiveManager` delegates finalize writes to selected strategy (no god-object; strategy chosen by policy).
-Mac client: status card in Archive/Voice Lock pane; dialog manager reacting to capability transitions (`supported:false→true` while `enabled=false` for that device → show «Карта памяти готова. Включить хранение архива на шайбе?» [Включить]/[Позже]); enabling sends `archive.storage.set {enabled:true}`/HTTP and hub switches policy; on `supported:true→false` show non-blocking warning «Карта шайбы недоступна — новые записи сохраняются на Mac». AMOLED: no dialog; status «Архив: этот Mac (шайба AMOLED без слота карты)». Settings row for puck storage toggle is on the puck; Mac pane mirrors it for convenience.
+Mac client: status card in Archive/Voice Lock pane; dialog manager reacting to capability transitions (`supported:false→true` while `enabled=false` for that device → show "Memory card ready. Store archive on puck?" [Enable]/[Later]); enabling sends `archive.storage.set {enabled:true}`/HTTP and hub switches policy; on `supported:true→false` show non-blocking warning «Карта шайбы недоступна — новые записи сохраняются на Mac». AMOLED: no dialog; status «Архив: этот Mac (шайба AMOLED без слота карты)». Settings row for puck storage toggle is on the puck; Mac pane mirrors it for convenience.
 
 ### 3.3 Protocol/API additions
 - WS puck→hub: `archive.storage.status {archive_storage:{...}}` (on changes); hub→puck: `archive.storage.set {enabled:bool}`; `hello` capabilities add `archive_storage` object; hub `hello_ok`/status may include current effective `archive.mode`/`archive_puck_id`.
@@ -158,15 +158,15 @@ Additional non-document conflicts to resolve in implementation:
 - Dock click: code now selects this Mac and shows settings window (no focus restore); committed in `9036c3d`; docs/plans/knowledge aligned (audit `05`).
 - Firmware currently absent (`device_s3/firmware` only docs); flavor layout must be created before P0; BSP libraries differ: LCD legacy Waveshare BSP vs AMOLED esp_board_manager (`esp_lcd_co5300`, `esp_lcd_touch_cst9217`, `waveshare/qmi8658`), IDF version compatibility must be checked.
 - `знания/шайба.md` and plans previously referred to `LittleFS /biometric/owner.vp`; consolidated plan uses NVS blob `biometric.key` (aligned in knowledge and `01` research note; remaining protocol/device plan clauses update in B1).
-- New AMOLED screenshot/UI: same LVGL UI can be shared (three screens per `план работы/device_s3/04-ui-touch-zones.md`: Main sine waves/battery arc/receiver ring/gear, Settings Voice Lock + TF-only archive toggle + mute, Teleprompter text/colors/«Готово»); dark theme/higher brightness limit/temperature/burn-in considerations per flavor; no functional UI difference for Voice Lock except archive settings row **hidden** on AMOLED; sine-wave animation profile per flavor (DisplayProfile arc thickness ~31px, fps cap, safe radius).
+- New AMOLED screenshot/UI: same LVGL UI can be shared (three screens per `план работы/device_s3/04-ui-touch-zones.md`: Main sine waves/battery arc/receiver ring/gear, Settings Voice Lock + TF-only archive toggle + mute, Teleprompter text/colors/"Done"); dark theme/higher brightness limit/temperature/burn-in considerations per flavor; no functional UI difference for Voice Lock except archive settings row **hidden** on AMOLED; sine-wave animation profile per flavor (DisplayProfile arc thickness ~31px, fps cap, safe radius).
 - Boot/sleep timing: AMOLED panel init has 600+600 ms vendor delays + SLPOUT 120 ms; audio starts at button press independently; first frame may lag; test and optimize in B7.
 - Battery/fuel gauge difference changes battery threshold logic (`≤20% warning, ≤3% no write`) — old BQ27220 current percentages vs AXP2101 0xA4; verify accuracy in P0 and per-flavor policy.
 
 ## 6. UI changes summary (for `03_settings_ui_analysis.md` / U1)
 
-- **Archive pane** (Mac settings): storage mode card «Хранить архив: этот Mac (полный)» / «Карта шайбы `<id>`»; card capability/status/free space; toggle «Хранить архив на шайбе» (mirror of puck setting, disabled when unsupported); «Очистить архив» scoped to active storage; «Показать папку архива».
-- **Dialog** when an LCD puck reports transition `archive_storage.supported false→true` while `enabled=false`: «Карта памяти готова. Включить хранение архива на шайбе?» buttons «Включить» / «Позже»; never for AMOLED (`no_slot`); re-show only on new false→true transition (or once per card mount).
-- **Puck settings** (future screen): row «Хранить архив на шайбе» — LCD: switch enabled when `supported=true`, disabled hint «Вставьте карту памяти» when no card/full; AMOLED: disabled «Недоступно — нет слота карты»; hint free space. Toggle stored in NVS and sent `archive.storage.status`.
+- **Archive pane** (Mac settings): storage mode card «Хранить архив: этот Mac (полный)» / «Карта шайбы `<id>`»; card capability/status/free space; toggle "Store archive on puck" (mirror of puck setting, disabled when unsupported); "Clear archive" scoped to active storage; «Показать папку архива».
+- **Dialog** when an LCD puck reports transition `archive_storage.supported false→true` while `enabled=false`: "Memory card ready. Store archive on puck?" buttons «Включить» / «Позже»; never for AMOLED (`no_slot`); re-show only on new false→true transition (or once per card mount).
+- **Puck settings** (future screen): row "Store archive on puck" — LCD: switch enabled when `supported=true`, disabled hint «Вставьте карту памяти» when no card/full; AMOLED: disabled «Недоступно — нет слота карты»; hint free space. Toggle stored in NVS and sent `archive.storage.status`.
 - **Voice Lock pane**: remove «Перенести голос на устройство…» and transfer UI; «Удалить голос» = delete this device's template only (Mac direct; puck via voice-confirmed phrase on puck; Mac pane future delete-puck-key); keep «Отключить замок» voice-confirmed on puck; no advisory string by default (`Замок активен`, пробный режим only if diagnostic toggle on).
 - **Status strings**: archive fallback notice «Карта шайбы недоступна — новые записи сохраняются на Mac»; AMOLED puck settings toggle hidden; Mac pane informational line «Шайба AMOLED (нет слота карты) — архив на Mac».
 

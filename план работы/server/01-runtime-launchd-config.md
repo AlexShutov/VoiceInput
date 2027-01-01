@@ -145,7 +145,7 @@ log_dir = ""
 engine = "mlx_audio"         # основной путь: "mlx_audio" | резерв/эталон: "tinyasr_cpu"
 mlx_base_url = "http://127.0.0.1:8731"   # локальный mlx-audio.server на MacBook (не Mac Studio)
 mlx_model = "TelegramMessenger/TinyASR"  # HF-репозиторий весов (кэшируется, закрепить ревизию/SHA)
-mlx_pack = "en-ru-uk"        # пак TinyASR; в MVP язык всегда ru (D21)
+mlx_pack = "en-ru-uk"        # пак TinyASR; в MVP язык всегда en (D21)
 mlx_pinned_revision = "pinned"   # ревизия HF-репозитория/пака в manifest.json
 mlx_final_beam = 4           # финальный полный проход (generate default beam=4)
 mlx_stream_greedy = true     # live streaming: greedy (без beam)
@@ -154,8 +154,8 @@ mlx_health_interval_ms = 2000    # период health-check супервизо�
 mlx_restart_backoff_ms = 1000    # старт backoff рестарта (экспоненциально до 30 с)
 mlx_max_restarts_per_10min = 10  # защита от циклов рестартов
 mlx_warmup_on_start = true   # прогреть загрузку модели до asr.ready=true
-default_language = "ru"
-allowed_languages = ["ru"]   # MVP: голос всегда ru (D21); en/uk — задел/ручной выбор позже (пакет en-ru-uk)
+default_language = "en"
+allowed_languages = ["en"]   # MVP: голос всегда en (D21); other languages — задел/ручной выбор позже (пакет en-ru-uk)
 max_pending_jobs = 16        # очередь финальных проходов
 # --- CPU-эталон/резерв (tinyasr_cpu; не активен при engine="mlx_audio") ---
 model = "en-ru-uk"           # имя папки/файла модели; en-ru-uk.tzf
@@ -168,7 +168,7 @@ max_live_sessions = 2        # одновременно активных пот�
 session_rotate_ms = 480000   # 8 мин: перезапуск live-сессии в тишине (см. 03)
 silence_rotate_ms = 120000   # тишина > 2 мин → ротация сессии
 
-[asr.bias]                    # context biasing для английских терминов в русских промптах
+[asr.bias]                    # context biasing для английских терминов в английских промптах
 keywords = []                 # например ["Docker", "React", "TypeScript", "API", "PostgreSQL"]
 score = 1.5                   # tinyasr_score по умолчанию
 
@@ -197,14 +197,14 @@ start_guard_ms = 50
 end_guard_ms = 30
 min_prompt_ms = 150
 commands = [
-  "начало промпта", "начало промта", "начало промт", "начало промпт",
+  "start prompt", "начало промта", "начало промт", "начало промпт",
 ]
 stop_commands = [
-  "конец промпта", "конец промта", "конец промт", "конец промпт",
+  "end prompt", "конец промта", "конец промт", "конец промпт",
 ]
 auto_enter_commands = [
-  "конец промпта и ввод", "конец промта и ввод", "конец промт и ввод", "конец промпт и ввод",
-  "конец промпта ввод", "конец промта ввод", "конец промт ввод", "конец промпт ввод",
+  "end prompt and enter", "конец промта и ввод", "конец промт и ввод", "конец промпт и ввод",
+  "end prompt enter", "конец промта ввод", "конец промт ввод", "конец промпт ввод",
 ]
 auto_enter_grace_ms = 450       # окно ожидания суффикса «и ввод» после короткого стопа; затем финал без Enter
 command_fsm = "statig 0.4"      # конечный автомат команд Idle/Recording/Stopping/Finishing (библиотека statig, MIT)
@@ -213,7 +213,7 @@ command_match_window_tokens = 4
 listen_when_no_puck_commands_enabled = false  # непрерывное прослушивание на встроенном микрофоне Mac по умолчанию выкл (приватность/батарея)
 button_mode = "toggle"          # "toggle" (button.action="tap") | "hold" ("down"/"up") — информационно: сервер реагирует на action
 button_long_press_ms = 2000     # информационно/локально у шайбы; сервер поле не использует (принимается для совместимости)
-auto_stop_on_silence_ms = 30000   # страховка для режима команд (если не сказали "конец промпта")
+auto_stop_on_silence_ms = 30000   # страховка для режима команд (если не сказали "end prompt")
 auto_stop_on_max = true
 source_lost_grace_ms_puck = 90000    # ожидание resume после обрыва потока шайбы (буфер 60 с + реконнект)
 source_lost_grace_ms_client = 10000  # то же для клиентов
@@ -285,7 +285,7 @@ ambient_enabled = false      # задел под Pi 5 хаб; в MVP false
 ## 5. Модели TinyASR (скачивание с Hugging Face, кэш, закрепление)
 
 Основной путь — **MLX-сервер `mlx-audio`**, который загружает оригинальные веса TinyASR с Hugging Face через `huggingface_hub`:
-- Репозиторий `TelegramMessenger/TinyASR`, файл **`models/en-ru-uk.tzf.gz`** (~31.9 MiB; пак en/ru/uk, язык выбирается явно `ru`/`en`). Для языка `ru`/`en` скачивается один и тот же пак `en-ru-uk`; токен HF не нужен (публичный репо, Apache-2.0).
+- Репозиторий `TelegramMessenger/TinyASR`, файл **`models/en-ru-uk.tzf.gz`** (~31.9 MiB; пак English, язык выбирается явно `en`). Для языка `en` скачивается один и тот же пак `en-ru-uk`; токен HF не нужен (публичный репо, Apache-2.0).
 - Кэш: по умолчанию `~/.cache/huggingface/hub` (или `$DATA/mlx-cache` через `HF_HOME`/`HF_HUB_CACHE`); первый запуск требует интернет, далее офлайн. В манифесте (`$DATA/models/manifest.json`) закрепить: ревизию HF-репо/пака (`revision`/commit), SHA-256 файла `.tzf.gz`, версию `mlx-audio` и дату скачивания; уметь грузить локальный файл `.tzf.gz` из `$DATA/models/hf/` для офлайна и воспроизводимости; после скачивания — `HF_HUB_OFFLINE=1` (никаких сетевых обращений во время работы).
 - Установка: `scripts/install.sh` создаёт `$DATA/mlx-venv` (Python ≥3.11) и ставит `mlx-audio[stt,server]` (MLX, FastAPI/uvicorn); `voice-input-server models fetch` префетчит выбранный пак и пишет манифест; `--force` — перекачать/перепроверить хэши. Проверка после старта сервера: `/v1/models` показывает загруженную модель; язык/пак проверить через запрос/конфиг (`allowed_languages ⊆ языков пака`).
 - Серверный VAD для streaming-эндпоинта (если используется realtime с VAD) — отдельная модель `mlx-community/silero-vad` из `mlx-audio`; для финального прохода достаточно пака TinyASR.
@@ -293,7 +293,7 @@ ambient_enabled = false      # задел под Pi 5 хаб; в MVP false
 
 CPU-эталон/резерв (`tinyasr_cpu`, если включён `engine="tinyasr_cpu"`):
 - Источники: HuggingFace `TelegramMessenger/TinyASR` (файлы `models/en-ru-uk.tzf.gz`, `models/silero_vad.onnx.gz`, `models/tinypar.tpar.gz`) и/или репозиторий `dkaraush/tinyasr` (включает `models/`). Зафиксировать в `manifest.json`: git commit крейта `dkaraush/tinyasr`, URL и SHA-256 сжатых/распакованных файлов, дата; скачивание по HTTPS с проверкой SHA-256, потоковая распаковка gzip, атомарная запись; проверка хэшей при запуске (`model_corrupt` при несовпадении).
-- Файлы: `en-ru-uk.tzf` (~распакованная INT4-модель), `silero_vad.onnx` (обязателен для сессий/файлового прохода), `tinypar.tpar` (опционально), `tinylid.bin` (опционально). Загрузка через `tinyasr_load_file`; проверить `tinyasr_lang_count`/языки (ru, en), `tinyasr_chunk_ms`, версию ABI (`tinyasr_version()` ожидается 10); `asr.ready=false`/`asr_not_ready` до готовности.
+- Файлы: `en-ru-uk.tzf` (~распакованная INT4-модель), `silero_vad.onnx` (обязателен для сессий/файлового прохода), `tinypar.tpar` (опционально), `tinylid.bin` (опционально). Загрузка через `tinyasr_load_file`; проверить `tinyasr_lang_count`/языки (en), `tinyasr_chunk_ms`, версию ABI (`tinyasr_version()` ожидается 10); `asr.ready=false`/`asr_not_ready` до готовности.
 - Обновление модели — вручную (`models fetch --force`) при остановленном сервере или с рестартом LaunchAgent; в MVP без автообновления.
 
 ## 6. `doctor` и диагностика

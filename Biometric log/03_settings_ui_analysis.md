@@ -1,6 +1,6 @@
 # 03 — Settings / Configuration UI Analysis & Redesign Plan (macOS System Settings style)
 
-> **Revision 2027-01-01 (later decisions applied — supersedes stale details below):** key transfer Mac→puck is removed (no «Перенести голос на устройство…», no transfer device list/approval lineage); per-device deletion replaces global unenroll (Mac pane «Удалить голос с этого Mac» direct; puck voice-confirmed disable/unbind on puck; future Mac pane deletes puck key); default advisory mode removed (enforcing immediately after binding; пробный режим only optional diagnostic); USB button priority and two puck variants apply. **New Archive storage controls (§9):** storage mode card `mac_local` (Mac full archive) vs `puck_card` (LCD-1.85B with ready TF card enabled in puck settings), capability/free-space status, enable dialog on `supported false→true`, fallback warning, AMOLED info row «нет слота карты — архив на Mac» in Mac pane, clear archive scoped to active storage, **puck settings toggle «Сохранять все записи» visible only on flavor with TF slot, hidden on AMOLED** (2027-01-01 user requirement). Puck three-screen UI spec: `план работы/device_s3/04-ui-touch-zones.md`. Detailed design/audit: `04_puck_variants_and_archive_strategy.md`.
+> **Revision 2027-01-01 (later decisions applied — supersedes stale details below):** key transfer Mac→puck is removed (no «Перенести голос на устройство…», no transfer device list/approval lineage); per-device deletion replaces global unenroll (Mac pane "Delete voice from this Mac" direct; puck voice-confirmed disable/unbind on puck; future Mac pane deletes puck key); default advisory mode removed (enforcing immediately after binding; пробный режим only optional diagnostic); USB button priority and two puck variants apply. **New Archive storage controls (§9):** storage mode card `mac_local` (Mac full archive) vs `puck_card` (LCD-1.85B with ready TF card enabled in puck settings), capability/free-space status, enable dialog on `supported false→true`, fallback warning, AMOLED info row «нет слота карты — архив на Mac» in Mac pane, clear archive scoped to active storage, **puck settings toggle "Save all recordings" visible only on flavor with TF slot, hidden on AMOLED** (2027-01-01 user requirement). Puck three-screen UI spec: `план работы/device_s3/04-ui-touch-zones.md`. Detailed design/audit: `04_puck_variants_and_archive_strategy.md`.
 
 Date: 2027-01-01. Status: research + task list, no UI code yet. Companion to [`README.md`](README.md), [`01_research_report.md`](01_research_report.md), [`02_plan.md`](02_plan.md).
 
@@ -38,7 +38,7 @@ Core conventions:
    - grouped rounded cards (`Form { Section { ... } }.formStyle(.grouped)`), each card = 1+ rows; row = label leading (13 pt, primary) + control trailing (switch/toggle green accent, popup menu, text field, secure field, stepper, button); secondary helper text below label; separators inset and aligned with text;
    - disclosure groups for advanced options; popovers/sheets for extra info; destructive actions red text/button; status badges with semantic colors (green/blue/orange/red);
    - generous whitespace, consistent alignment grid, no full-width stacked labels-above-inputs unless narrow; no pill-button nav bars.
-4. **Controls**: native `Toggle` (switch), `Picker` (menu/pop-up), `TextField`, `SecureField`, `Button`, `LabeledContent`, `ToolbarItem`; SF Symbols; keyboard navigation/accessibility; light/dark automatic; reduced motion respected; Russian localization (product UI Russian).
+4. **Controls**: native `Toggle` (switch), `Picker` (menu/pop-up), `TextField`, `SecureField`, `Button`, `LabeledContent`, `ToolbarItem`; SF Symbols; keyboard navigation/accessibility; light/dark automatic; reduced motion respected; English localization (product UI English).
 5. **Information architecture**: sidebar sections grouping functions; each detail pane one coherent task; settings apply immediately or via explicit Save only when needed; inline validation; confirmation dialogs for destructive/irreversible actions.
 
 ## 3. Candidate technologies / "apps made specifically for macOS"
@@ -57,7 +57,7 @@ Core conventions:
 
 ## 4. Proposed information architecture (sidebar groups)
 
-Russian UI labels (product), code/docs English. Sidebar sections, each with SF-symbol-style icon:
+English UI labels (product), code/docs English. Sidebar sections, each with SF-symbol-style icon:
 
 1. **Обзор** — состояние хаба (подключён/слушает/запись), сервер версия/protocol, быстрые действия (проверить подключение, выбрать цель, авто/этот Mac, язык).
 2. **Подключение / Сервер** — WS URL, HTTP base, порт, токен клиента (secure field + reveal/copy), имя клиента, зона, client_id (read-only + copy), проверка соединения.
@@ -65,10 +65,10 @@ Russian UI labels (product), code/docs English. Sidebar sections, each with SF-s
    - Микрофон: устройство, тест уровня, политика прогрева, pre-roll, архивное кольцо, команды на встроенном микрофоне.
    - Хоткей: режим (both/hold/tap), порог удержания, двойной тап, изменение клавиши, Esc-отмена.
    - Вставка: способ (clipboard/unicode), задержки, восстановление буфера, логирование текстов.
-4. **Голосовая блокировка (Voice Lock)** (new): статус замка/шаблона/режима, привязка (телепромптер 3 предложения с подсветкой слов), тест голоса («Проверить голос»), порог/чувствительность, отключение замка на этом Mac, удаление голоса с этого Mac (per-device); одобрение перепривязки шайбы (`enroll.approve`); без переноса ключа между устройствами.
+4. **Голосовая блокировка (Voice Lock)** (new): статус замка/шаблона/режима, привязка (телепромптер 3 предложения с подсветкой слов), тест голоса ("Check voice"), порог/чувствительность, отключение замка на этом Mac, удаление голоса с этого Mac (per-device); одобрение перепривязки шайбы (`enroll.approve`); без переноса ключа между устройствами.
 5. **Архив** — загрузка исходного качества (48 кГц FLAC), размер буфера/последняя загрузка, очистка временных файлов, путь архива (reveal); режим хранения (`mac_local` полный архив на Mac / `puck_card` — карта шайбы LCD когда готова и включена), доступность карты/free space, диалог включения при `supported false→true`, предупреждение fallback, AMOLED — нет слота карты; очистка архива по активному режиму.
 6. **Права** — Микрофон / Универсальный доступ / Мониторинг ввода: статус-бейдж + кнопки «Запросить»/«Открыть настройки»/«Перепроверить»; подсказки.
-7. **Общие** — автозапуск, показ в Dock, иконка в строке меню, язык (ru/en задел), звуковые подтверждения, частицы/анимации настроек.
+7. **Общие** — автозапуск, показ в Dock, иконка в строке меню, язык (en задел), звуковые подтверждения, частицы/анимации настроек.
 8. **Диагностика / О программе** — версии сервера/клиента/protocol, логи, папки данных, «Открыть папку данных», сведения о лицензиях моделей.
 
 Layout examples:
@@ -86,7 +86,7 @@ Layout examples:
 | R-UI-3 | Evaluate SwiftUI prototype vs Tauri restyle: `NavigationSplitView`, `Form(.grouped)`, SettingsAccess/SidebarSettingsKit; Tauri `window-vibrancy`/window effects, `hiddenTitleBar`/overlay traffic lights; accessibility (VoiceOver labels, focus order) | Prototype report + recommendation |
 | R-UI-4 | Decide whether to build a dedicated native SwiftUI server settings app now, or restyle existing Tauri window first and defer native app; define hub admin API/CLI surface needed by each | Decision + API list |
 | R-UI-5 | Check window sizing/behavior (default 760×560, min 680×480; sidebar collapsible), restore last pane/size, Cmd+, shortcut, single-instance behavior | UX spec |
-| R-UI-6 | Typography/localization: Russian copy consistency, label casing, helper texts, error messages; SF Symbols availability vs inline SVG set | Copy deck + icon set |
+| R-UI-6 | Typography/localization: English copy consistency, label casing, helper texts, error messages; SF Symbols availability vs inline SVG set | Copy deck + icon set |
 
 ## 6. Implementation task list
 
@@ -95,7 +95,7 @@ Layout examples:
 2. Replace `<nav class="tabs"><button>` with an accessible **sidebar list** (`role="listbox"/navigation`, selected item state) + detail pane; remove pill-button tabs completely. Keep URL/hash/deep-link to pane for tests.
 3. Window chrome: configure Tauri window (`titleBarStyle`/hiddenTitleBar overlay, traffic lights inset), sidebar vibrancy via `window-vibrancy` or Tauri effects, window size/restore, Cmd+, opens settings; verify dark/light and reduced motion.
 4. Convert every existing section to grouped cards/rows (label leading, control trailing, helper text, section headers); align controls grid; replace inline action buttons with row-level actions/status where appropriate; secure token field with reveal/copy icons; permission rows with semantic badges.
-5. Add **Voice Lock** pane: status card (lock state/mode/voiceprint), teleprompter enrollment with per-word highlight (spans bound to `enroll.progress`), test voice score, template folder reveal, per-device delete/re-enroll («Удалить голос с этого Mac»), disable lock on this Mac, enrollment replacement approval row (`enroll.approve`); no key-transfer list/buttons. Archive pane adds dual storage status/controls per §9.
+5. Add **Voice Lock** pane: status card (lock state/mode/voiceprint), teleprompter enrollment with per-word highlight (spans bound to `enroll.progress`), test voice score, template folder reveal, per-device delete/re-enroll ("Delete voice from this Mac"), disable lock on this Mac, enrollment replacement approval row (`enroll.approve`); no key-transfer list/buttons. Archive pane adds dual storage status/controls per §9.
 6. Add **Обзор** pane (status + quick actions) and **Диагностика** pane (versions, data folder reveal, logs); move server check/language there or group logically.
 7. Feedback/validation: inline errors, dirty/saved indicator, disabled/enabled states, destructive confirmation sheets, loading/empty states, toasts consistent with System Settings style.
 8. Accessibility & keyboard: focus order, VoiceOver labels, Escape/enter handling, full keyboard navigation; ensure text contrast/dark mode.
@@ -110,7 +110,7 @@ Layout examples:
 - No buttons-as-tabs anywhere: navigation is a sidebar with grouped sections, icons, selection highlight (or native tabs if ever horizontal); keyboard/VoiceOver accessible.
 - Visual/structural match to macOS System Settings conventions (sidebar material, grouped rounded cards, label-left/control-right rows, native-looking switches/menus, semantic badges, restrained primary actions); consistent in light/dark mode.
 - All existing settings and actions remain reachable and functional; Save/apply semantics preserved; token never logged.
-- Voice Lock pane supports enrollment, teleprompter highlight, test, per-device delete and lock toggle (no key transfer); Archive pane matches §9 (dual storage mode, card capability, enable dialog, fallback warning, scoped clear, AMOLED unavailable row); layout holds at default/min window sizes and with long Russian labels.
+- Voice Lock pane supports enrollment, teleprompter highlight, test, per-device delete and lock toggle (no key transfer); Archive pane matches §9 (dual storage mode, card capability, enable dialog, fallback warning, scoped clear, AMOLED unavailable row); layout holds at default/min window sizes and with long English labels.
 - Existing tests plus new UI tests green; `npm run build` succeeds; manual review on macOS passes.
 
 ## 8. References
@@ -127,10 +127,10 @@ Layout examples:
 
 1. **Archive pane**: replace single-card «Карта шайбы» block with:
    - Storage mode card: «Архив: этот Mac (полный)» (mac_local, default incl. AMOLED/no puck/LCD card not ready/disabled) or «Архив: карта шайбы `<device_id>`» (puck_card); secondary text: card capability status, free/total, last delivery.
-   - Row/toggle «Хранить архив на шайбе» mirroring puck NVS `archive_storage.enabled` (disabled when no card/full; helper «Вставьте карту памяти»); for AMOLED Mac pane shows informational line «Недоступно в этой версии шайбы (нет слота карты)» (the puck's own settings toggle is hidden entirely on AMOLED). Primary toggle is in puck settings; Mac pane mirrors it via `POST /api/v1/archive/storage/enable`.
+   - Row/toggle "Store archive on puck" mirroring puck NVS `archive_storage.enabled` (disabled when no card/full; helper «Вставьте карту памяти»); for AMOLED Mac pane shows informational line «Недоступно в этой версии шайбы (нет слота карты)» (the puck's own settings toggle is hidden entirely on AMOLED). Primary toggle is in puck settings; Mac pane mirrors it via `POST /api/v1/archive/storage/enable`.
    - Dialog (sheet) on capability transition `supported:false→true && enabled:false` for LCD puck: title «Карта памяти готова», text «Включить хранение архива на шайбе `<device_id>`?», buttons «Включить» / «Позже»; no dialog for AMOLED/no_slot. Warning banner when active puck_card loses card/becomes full: «Карта шайбы недоступна — новые записи сохраняются на Mac».
-   - «Очистить архив» scoped: mac_local clears Mac archive/DB/texts; puck_card explains «Архив очищается на шайбе (работает офлайн в настройках шайбы)» + optional online trigger; confirmation sheet.
-2. **Voice Lock pane** cleanup: remove transfer device list/buttons and approval-lineage sheet; `enroll.approve` row stays for puck re-binding; lock status strings without default advisory (пробный режим only if optional diagnostic toggle enabled); destructive group «Удалить голос с этого Mac» (per-device, confirmation sheet lists mac_mic template + local folder; archives untouched); hint Mac pane future delete-puck-key; puck settings row «Отключить замок голоса»/«Отвязать голос» use teleprompter confirmation phrases (puck UI, same card style).
-3. **Puck settings screen**: add toggle «Сохранять все записи» / «Хранить архив на шайбе» row (LCD: switch enabled when card ready + free space; disabled hint when no card/full/format fail; **AMOLED: row hidden entirely**); plus Voice Lock bind/unbind buttons and canonical disable/enable + mute; confirmation-phrase screens for disable/unbind via teleprompter as previously specified. Full layout/polar controls: `план работы/device_s3/04-ui-touch-zones.md` §5.
+   - "Clear archive" scoped: mac_local clears Mac archive/DB/texts; puck_card explains «Архив очищается на шайбе (работает офлайн в настройках шайбы)» + optional online trigger; confirmation sheet.
+2. **Voice Lock pane** cleanup: remove transfer device list/buttons and approval-lineage sheet; `enroll.approve` row stays for puck re-binding; lock status strings without default advisory (пробный режим only if optional diagnostic toggle enabled); destructive group "Delete voice from this Mac" (per-device, confirmation sheet lists mac_mic template + local folder; archives untouched); hint Mac pane future delete-puck-key; puck settings row "Disable voice lock"/"Unbind voice" use teleprompter confirmation phrases (puck UI, same card style).
+3. **Puck settings screen**: add toggle "Save all recordings" / "Store archive on puck" row (LCD: switch enabled when card ready + free space; disabled hint when no card/full/format fail; **AMOLED: row hidden entirely**); plus Voice Lock bind/unbind buttons and canonical disable/enable + mute; confirmation-phrase screens for disable/unbind via teleprompter as previously specified. Full layout/polar controls: `план работы/device_s3/04-ui-touch-zones.md` §5.
 4. **Sidebar/data**: «Архив» group includes storage mode, card capability/free, clear; Voice Lock status cards use lock state + mode; `archive_storage` capability drives badges (green ready, gray no slot, orange no card, red full/error).
 5. **Tests**: capability transition dialog (LCD only), no dialog for AMOLED, toggle disable states, storage mode cards, fallback banner, clear confirmation scopes; remove tests for transfer/global unenroll/advisory default.

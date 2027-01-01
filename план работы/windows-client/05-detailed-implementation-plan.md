@@ -87,7 +87,7 @@ windows-client/
   - иконка/варианты состояния (idle/listening/recording/processing/error/no-server) через PNG/ICO; tooltip `VoiceInput · <цель> · <состояние>`;
   - `show_menu_on_left_click(false)` (проверить имя метода для выбранной версии Tauri 2);
   - `on_tray_icon_event`: левый клик `MouseButton::Left`, `MouseButtonState::Up` → вызвать тот же путь, что `select_self()` (отправить `select_target {mode:"self"}`; если WS ещё не подключён — запомнить wish и отправить после `hello_ok`); правый клик — стандартное меню;
-  - меню: статус (disabled item), цель, состояние, «Использовать этот компьютер» (checked при target=self & pinned), «Авто (по активности)», язык (ru/en), «Голосовые команды на микрофоне ПК» (checked; `preferences.set`), «Настройки…», «Выходить»;
+  - меню: статус (disabled item), цель, состояние, «Использовать этот компьютер» (checked при target=self & pinned), «Авто (по активности)», язык (en), «Голосовые команды на микрофоне ПК» (checked; `preferences.set`), «Настройки…», «Выходить»;
   - обновление текста/галочек: использовать `MenuItem::set_text`/`set_checked` (если доступно) или пересоздавать меню по смене состояния с throttle ≤2 Гц; tooltip обновлять ≤2 Гц.
 - Окно настроек: ~520×620, разделы «Сервер/токен», «Этот компьютер», «Микрофон», «Хоткей», «Вставка», «Архив», «Язык», «Общие», «Доступ к микрофону» (см. `01-app-ui-tray.md` §3); закрытие скрывает окно.
 - HUD (опционально, паритет с Mac): отдельное Tauri-окно `focus:false`, `always_on_top:true`, `decorations:false`, `skip_taskbar:true`, `transparent:true` (на Windows прозрачность WebView2 может требовать проверки; допускается непрозрачная компактная плашка); показывать `show()` без `set_focus()`, чтобы не красть фокус у целевого поля. Основные индикаторы в трее и окне настроек — обязательны, HUD — enhancement.
@@ -103,7 +103,7 @@ windows-client/
 3. Циклическая обработка входящих JSON и binary-кадров аудио; таймеры: `activity` раз в 1000 мс, `ping` раз в 15 с, таймаут `pong`; при разрыве — переподключение и новый `hello`.
 4. Таблица сервер→клиент (обработчики):
    - `hello_ok` — сохранить `session_id`/язык/параметры; если `voice_commands` локально включены и сервер прислал `capture.start` — запустить захват; отправить отложенный `select_self`, если был клик до подключения.
-   - `target`, `state`, `language` — обновить `ClientUiState` и трей; `allowed_languages`: если `language.preferred` не поддерживается — откатиться на первый разрешённый (MVP `ru`) и отправить `set_language`.
+   - `target`, `state`, `language` — обновить `ClientUiState` и трей; `allowed_languages`: если `language.preferred` не поддерживается — откатиться на первый разрешённый (MVP `en`) и отправить `set_language`.
    - `capture.start {stream_id, activation:"commands", ...}` — запустить потоковый захват (`CaptureController::start_stream`), отправить `audio.begin` c тем же `stream_id`, `activation:"commands"`, `channels:1`, `sample_rate:16000`, `frame_ms:20`, `pre_roll_ms` по стратегии; слать кадры; запомнить `active_stream`.
    - `capture.stop {reason}` — если идёт запись на этом потоке, отложить остановку до `recording.finalized` (таймаут 5 с), иначе остановить поток и отправить `audio.end {stream_id, reason}`.
    - `recording.started` — сохранить `prompt_id`, цель/язык, пометить архивируемый диапазон; если адресовано себе и промпт идёт по commands-потоку — снять `FocusSnapshot` текущего foreground (см. §9).
@@ -312,7 +312,7 @@ GoF Strategy: `MicWarmStrategy` (`AcWarmStrategy`, `BatteryColdStrategy`) и `Mi
     "restore_clipboard": true, "restore_delay_ms": 300,
     "unicode_char_delay_ms": 1, "cancel_on_focus_change": true
   },
-  "language": { "preferred": "ru", "voice_commands_on_pc_mic": false },
+  "language": { "preferred": "en", "voice_commands_on_pc_mic": false },
   "logging": { "level": "info", "log_transcripts": false }
 }
 ```
@@ -329,14 +329,14 @@ GoF Strategy: `MicWarmStrategy` (`AcWarmStrategy`, `BatteryColdStrategy`) и `Mi
 
 Зависимость: канонический план Voice Lock `Biometric log/02_plan.md` (после финального прохода GLM раунда 2; учесть правки BL-1…BL-6 и др.). Вся биометрия/инференс/политика замка — на сервере; Windows-клиент — UI/аудио/локальная папка-бэкап; локального инференса нет. Шаблон Windows — `(owner, win_mic, client_id)`; привязка на микрофоне ПК; переноса ключа нет.
 
-- **Voice Lock pane**: статус замка/режим (`biometric.lock`), кнопки «Привязать голос на этом ПК» (телепромптер), «Проверить голос» (`biometric.test.begin{purpose:"check"}`), «Отключить замок на этом ПК» (trusted client, без фразы), «Удалить голос с этого ПК» (удаляет шаблон `win_mic` + локальную папку; Mac/шайба не затрагиваются); локальная папка-бэкап `%APPDATA%\VoiceInput\biometric\voiceprint.json` (явное восстановление позже по контракту; в v1 — backup-only, если финал не решит иначе).
-- **Телепромптер (T6/T7/T9/T10)**: TS-компонент/reducer на тех же серверных progress-фикстурах (`enroll.text`, `enroll.progress`): состояния слов unread→current→read, подсветка, переход предложений, прогресс, уровень микрофона, «Готово» по правилам канонического контракта; без локального alignment/ASR. Rust-оркестрация:
+- **Voice Lock pane**: статус замка/режим (`biometric.lock`), кнопки «Привязать голос на этом ПК» (телепромптер), "Check voice" (`biometric.test.begin{purpose:"check"}`), «Отключить замок на этом ПК» (trusted client, без фразы), "Delete voice from this PC" (удаляет шаблон `win_mic` + локальную папку; Mac/шайба не затрагиваются); локальная папка-бэкап `%APPDATA%\VoiceInput\biometric\voiceprint.json` (явное восстановление позже по контракту; в v1 — backup-only, если финал не решит иначе).
+- **Телепромптер (T6/T7/T9/T10)**: TS-компонент/reducer на тех же серверных progress-фикстурах (`enroll.text`, `enroll.progress`): состояния слов unread→current→read, подсветка, переход предложений, прогресс, уровень микрофона, "Done" по правилам канонического контракта; без локального alignment/ASR. Rust-оркестрация:
   - `enroll.begin` с `session_id` (итоговое имя может быть `enroll_id` по финальной правке IM-21), `source:"win_mic"`, `device_id=client_id`, `replace` (вычисляет хаб; клиент передаёт по контракту); сервер валидирует `source/device_id` по `SourceKey` соединения (BL-5);
   - приостановка commands-потока на время привязки по финальному контракту T4/T7 (вариант BL-2: `capture.stop{commands_disabled}` → `audio.end` → свежий `audio.begin{activation:"enrollment", pre_roll_ms:0}`; либо SIM-9 внутри потока — выбрать по финалу): клиент обязан поддерживать одну WASAPI-сессию захвата (не открывать второй поток поверх);
 
     `Idle → EnrollStarting → CaptureSwitching → Enrolling → AwaitingApproval? → Finishing → Done|Error|Aborted`
     с обработкой `enroll.done`, `enroll.progress`, `enroll.approved`, таймаутов и возвратом commands-потока после завершения (повторный `capture.start`/reconcile);
-  - `enroll.finish` по кнопке «Готово» после минимума речи/по правилам финального плана; мягкие статусы показывать в телепромптере и продолжать сессию; после `enroll.done{status:"ok"}` хаб активирует замок сразу enforcing;
+  - `enroll.finish` по кнопке "Done" после минимума речи/по правилам финального плана; мягкие статусы показывать в телепромптере и продолжать сессию; после `enroll.done{status:"ok"}` хаб активирует замок сразу enforcing;
   - замена существующего шаблона `win_mic`: approval-flow `enroll.approve_required` (60 с) → диалог в Mac/Windows панели (trusted client) `enroll.approve{approve:true|false}`; путь отказа `enroll.done{status:"aborted", reason:"rejected"}`; таймаут → `aborted{approve_timeout}`;
   - текст/фразы подтверждения для отключения/удаления/теста — с сервера; `disable_lock` и `unbind` на Windows-клиенте (trusted client) выполняются кнопками без голосовой фразы, голосовая фраза нужна только для операций на экране шайбы; if в контракте появится фраза и для Windows — поддержать тот же teleprompter.
 - **HUD/состояния**: `biometric.state` (owner/foreign/silent/disabled) → индикатор в трее/HUD (green/red/neutral, без постоянных бейджей); `biometric.result` (verified/partial/none/insufficient/error) → итог и маркер в UI; обработка `mic_changed`/смены устройства захвата (шаблон привязан к `win_mic`/client_id; при смене физического микрофона — fail-open + заметка «Привяжите голос заново», как I9 Mac; уточнить в финале); при `disabled`/`not_enrolled` события биометрии могут не слаться (см. финальную матрицу §7.6).
@@ -379,12 +379,12 @@ GoF Strategy: `MicWarmStrategy` (`AcWarmStrategy`, `BatteryColdStrategy`) и `Mi
 - [ ] Хоткей правый Ctrl: hold/двойной тап/Esc; не ломает другие приложения (события не съедаются); свежий hotkey-поток и override `button tap/down/up` в commands-потоке.
 - [ ] Live-печать: preview появляется в поле во время диктовки, финал заменяет без дублей/повторов, failed/cancelled очищает; Enter во время preview отправляет один раз, финал не дублируется; при смене фокуса промпт отменяется, в чужое окно ничего не печатается, тост.
 - [ ] Вставка в Блокнот, Chrome/Edge, VS Code, Windows Terminal, Telegram, Word; буфер восстанавливается (прежний текст возвращается); «не восстанавливать» оставляет текст; UIPI: elevated PowerShell → `ok=false uipi_blocked`, текст в буфере; клиент от админа → вставка проходит.
-- [ ] `auto_enter`: фраза «конец промпта и ввод» → после вставки один Enter; при смене фокуса/ошибке — без Enter и тост.
+- [ ] `auto_enter`: фраза "end prompt and enter" → после вставки один Enter; при смене фокуса/ошибке — без Enter и тост.
 - [ ] Доступ к микрофону выключен → понятная ошибка + кнопка `ms-settings:privacy-microphone`; после включения захват работает.
 - [ ] Архив: промпт с источником `win_mic` → FLAC native rate/channels загружен; `/api/v1/prompts/{id}` показывает `archive_source=client_upload`; при выключенной загрузке остаётся серверный fallback.
 - [ ] Сон/пробуждение ПК, смена сети, перезапуск сервера: переподключение ≤10 с, микрофон/хук восстановлены, статус корректен; смена устройства микрофона — фолбэк/уведомление.
 - [ ] Ресурсы: простой CPU <1%, RSS <150 МиБ (+ архивное кольцо до ~70 МиБ на stereo 48k); 2 ч soak с повторными промптами без утечек и `DISCONTINUITY` под нагрузкой.
-- [ ] W6: enrollment на `win_mic` через телепромптер (подсветка/переходы/«Готово»), замок enforcing сразу; owner зелёный/чужой красный/нейтральный HUD; «Проверить голос»; удаление голоса этого ПК не трогает Mac/шайбу; approval-flow замены; архив-панель показывает режим/статус.
+- [ ] W6: enrollment на `win_mic` через телепромптер (подсветка/переходы/"Done"), замок enforcing сразу; owner зелёный/чужой красный/нейтральный HUD; "Check voice"; удаление голоса этого ПК не трогает Mac/шайбу; approval-flow замены; архив-панель показывает режим/статус.
 
 ## 15. Риски и меры
 

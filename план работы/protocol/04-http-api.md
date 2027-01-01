@@ -1,6 +1,6 @@
 # Протокол 04 — HTTP API сервера
 
-> **Редакция 2027-01-01 (Voice Lock + вторая шайба AMOLED-1.75C):** добавлен второй вариант шайбы (AMOLED 466×466 CO5300, CST9217, AXP2101, QMI8658C, 32 МБ Flash, **без TF-слота**) — другая ревизия платы, не только экран. Прошивка: один репозиторий, общие `board_api`/`app_core`/`ui_common` + две flavor-папки `flavors/lcd_1_85b/` и `flavors/amoled_1_75c/` (пины, драйверы, стратегии архива `TfCardArchiveStorage`/`NoTfArchiveStorage`), сборка `BOARD_FLAVOR`. Архив теперь **две стратегии**: по умолчанию весь архив хранит Mac (`mac_local`, как без шайбы; подключение шайбы не копирует архив); для LCD-1.85B с готовой TF-картой и включённым в настройках шайбы «Хранить архив на шайбе» — режим `puck_card` (push-back); поле capability `archive_storage{hardware,supported,enabled,...}` в hello/status + сообщения `archive.storage.status/set`; AMOLED всегда Mac, строка настроек недоступна. Биометрия: per-device ключи (перенос Mac→шайба удалён), ключ в NVS `biometric.key`, замок сразу enforcing после привязки (advisory — только опциональная диагностика), per-device удаление/отключение (на шайбе голосом по телепромптеру), приоритет кнопки на USB. Полный дизайн, матрица состояний и **аудит конфликтов по файлам** — `Biometric log/04_puck_variants_and_archive_strategy.md`, консолидированный план — `Biometric log/02_plan.md`, README/решения — `Biometric log/README.md`. Пункты ниже с LCD-специфичными пинами/чипами/BSP и безусловным TF-архивом относятся к первой плате и подлежат flavor-параметризации в B1/P0.
+> **Редакция 2027-01-01 (Voice Lock + вторая шайба AMOLED-1.75C):** добавлен второй вариант шайбы (AMOLED 466×466 CO5300, CST9217, AXP2101, QMI8658C, 32 МБ Flash, **без TF-слота**) — другая ревизия платы, не только экран. Прошивка: один репозиторий, общие `board_api`/`app_core`/`ui_common` + две flavor-папки `flavors/lcd_1_85b/` и `flavors/amoled_1_75c/` (пины, драйверы, стратегии архива `TfCardArchiveStorage`/`NoTfArchiveStorage`), сборка `BOARD_FLAVOR`. Архив теперь **две стратегии**: по умолчанию весь архив хранит Mac (`mac_local`, как без шайбы; подключение шайбы не копирует архив); для LCD-1.85B с готовой TF-картой и включённым в настройках шайбы "Store archive on puck" — режим `puck_card` (push-back); поле capability `archive_storage{hardware,supported,enabled,...}` в hello/status + сообщения `archive.storage.status/set`; AMOLED всегда Mac, строка настроек недоступна. Биометрия: per-device ключи (перенос Mac→шайба удалён), ключ в NVS `biometric.key`, замок сразу enforcing после привязки (advisory — только опциональная диагностика), per-device удаление/отключение (на шайбе голосом по телепромптеру), приоритет кнопки на USB. Полный дизайн, матрица состояний и **аудит конфликтов по файлам** — `Biometric log/04_puck_variants_and_archive_strategy.md`, консолидированный план — `Biometric log/02_plan.md`, README/решения — `Biometric log/README.md`. Пункты ниже с LCD-специфичными пинами/чипами/BSP и безусловным TF-архивом относятся к первой плате и подлежат flavor-параметризации в B1/P0.
 
 
 Базовый URL: `http://<host>:8720`. Аутентификация: `Authorization: Bearer <token>` (роль токена указана в таблице). Формат ошибок — единый (см. `05-errors-conventions.md`):
@@ -18,7 +18,7 @@
 | GET | `/health` | любой/без токена (локально) | liveness: `{"ok":true,"version":"…"}`; не раскрывает деталей |
 | GET | `/api/v1/status` | client / hermes / puck (для диагностики) | полное состояние хаба: цель, источники, шайба, состояние, язык, версия, очередь |
 | POST | `/api/v1/target` | client | ручной выбор цели (отладочный дубликат WS `select_target`; основной канал — WS) |
-| POST | `/api/v1/language` | client | смена языка (`{"language":"ru"|"en"}`) |
+| POST | `/api/v1/language` | client | смена языка (`{"language":"en"}`) |
 | GET | `/api/v1/prompts` | client / hermes | список промптов (инкрементально по `since_seq`) — **основной API для Hermes** |
 | GET | `/api/v1/prompts/{prompt_id}` | client / hermes | детали промпта: метаданные, транскрипт, слова, аудио-ассеты |
 | GET | `/api/v1/prompts/{prompt_id}/audio` | client / hermes | канонический архивный аудио-файл (FLAC/WAV) |
@@ -53,12 +53,12 @@
   "asr": {
     "ready": true, "engine": "tinyasr", "model": "en-ru-uk",
     "model_revision": "pinned-sha256:…", "threads": 2,
-    "languages": ["ru", "uk", "en"], "active_sessions": 1,
+    "languages": ["en"], "active_sessions": 1,
     "jobs_queued": 0
   },
   "state": "listening",
-  "language": "ru",
-  "allowed_languages": ["ru", "en"],
+  "language": "en",
+  "allowed_languages": ["en"],
   "target": { /* TargetRef из protocol/03 */ },
   "pinned": false,
   "clients": [
@@ -82,7 +82,7 @@
 ## 4. Управление целью и языком по HTTP (опционально, дублирует WS)
 
 - `POST /api/v1/target` тело `{"mode":"self"|"auto"|"explicit","client_id":"…","caller_client_id":"…"}`; роль `client`; для `mode":"self"` обязателен `caller_client_id` (клиент передаёт свой id). Ответ — `TargetRef`. Сервер рассылает WS `target`.
-- `POST /api/v1/language` тело `{"language":"ru"|"en"}`; ответ `{"language":"ru","allowed":["ru","en"]}`; сервер рассылает WS `language`.
+- `POST /api/v1/language` тело `{"language":"en"}`; ответ `{"language":"en","allowed":["en"]}`; сервер рассылает WS `language`.
 
 Эти эндпоинты нужны для отладки и возможной веб-панели; основные клиенты используют WS. Оба требуют роль `client`. `POST /api/v1/target` — отладочный: при общем `client_token` поле `caller_client_id` самозаявленное и не проверяется; основной канал — WS `select_target`, где `client_id` берётся из `hello` соединения (тоже самозаявлен; один общий `client_token`, доверенная LAN — решение §9.16; не полагаться на «личность по соединению» без проверки).
 
@@ -99,7 +99,7 @@ Query-параметры:
 | `kind` | string | `dictation` | `dictation|ambient|all` (ambient зарезервирован) |
 | `source_kind` | string | нет | `puck|mac_mic|win_mic` |
 | `zone` | string | нет | `mac|win|room` |
-| `language` | string | нет | `ru|en|uk` |
+| `language` | string | нет | `en` |
 | `from_ms`, `to_ms` | int epoch ms | нет | фильтр по `created_at_ms` |
 | `include` | string CSV | `transcript` | `transcript,words,audio` — что включить в элементы |
 
@@ -118,7 +118,7 @@ Query-параметры:
       "started_at_ms": 1767225601098,
       "ended_at_ms": 1767225605218,
       "duration_ms": 4120,
-      "language": "ru",
+      "language": "en",
       "source_kind": "puck",
       "source_id": "puck-01",
       "target_client_id": "7c0a1f52-…",
@@ -141,7 +141,7 @@ Query-параметры:
       "transcript": {
         "transcript_id": "0195c1b1-…",
         "text": "Открой …",
-        "language": "ru",
+        "language": "en",
         "model": "tinyasr",
         "updated_at_ms": 1767225605205
         // при include=words: "words":[{"text":"Открой","start_ms":120,"end_ms":400},...]
@@ -216,7 +216,7 @@ Query: `q` (обязательный, строка ≥ 2 символов; sanit
   "query": "промпт",
   "total": 3,
   "items": [
-    { "prompt_id": "…", "seq": 42, "created_at_ms": 1767225601098, "language": "ru",
+    { "prompt_id": "…", "seq": 42, "created_at_ms": 1767225601098, "language": "en",
       "source_kind": "puck", "zone": "mac", "snippet": "…<mark>промпт</mark>…",
       "audio_url": "/api/v1/prompts/…/audio" }
   ]
