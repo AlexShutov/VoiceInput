@@ -681,6 +681,92 @@ async fn puck_stereo_commands_and_usb_button() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cumulative_partial_commands_do_not_repeat_prompt() {
+    use voice_input_server::asr::mock::{MockScript, MockStreamEvent, MockWord};
+    let mw = |t: &str, s: f32, e: f32| MockWord {
+        text: t.to_string(),
+        start_s: s,
+        end_s: e,
+    };
+    let snapshot = |at_s: f32, extra: Vec<MockWord>| {
+        let mut open = vec![mw("начало", 0.1, 0.3), mw("промпта", 0.32, 0.45)];
+        open.extend(extra);
+        MockStreamEvent {
+            at_sample: (at_s * 16000.0) as u64,
+            event: "partial".into(),
+            open,
+            ..Default::default()
+        }
+    };
+    let prompt_words = vec![mw("открой", 1.5, 2.0), mw("файл", 2.05, 2.5)];
+    let mut with_prompt = prompt_words.clone();
+    with_prompt.extend(vec![mw("конец", 3.2, 3.5), mw("промпта", 3.55, 4.0)]);
+    let script = MockScript {
+        stream_events: vec![
+            snapshot(0.5, vec![]),
+            snapshot(0.6, vec![]),
+            snapshot(2.6, prompt_words.clone()),
+            snapshot(3.2, prompt_words.clone()),
+            snapshot(4.1, with_prompt.clone()),
+            snapshot(4.2, with_prompt.clone()),
+            // Cumulative snapshots keep old command words plus new speech.
+            snapshot(5.0, {
+                let mut v = with_prompt.clone();
+                v.push(mw("тест", 4.5, 4.8));
+                v
+            }),
+            snapshot(5.5, {
+                let mut v = with_prompt.clone();
+                v.push(mw("тест", 4.5, 4.8));
+                v
+            }),
+        ],
+        final_text: "Открой файл".into(),
+        final_words: vec![mw("Открой", 0.5, 1.2), mw("файл", 1.3, 2.0)],
+        fail_final: false,
+        fail_stream: false,
+        final_delay_ms: 0,
+    };
+    let server = spawn_mock(|_cfg| {}, script).await;
+    let mut client = WsClient::connect_client(&server).await;
+    let client_id = valid_uuid();
+    let hello = client_hello(&client_id, "Mac", "mac", true);
+    client.send_env("hello", None, &hello).await;
+    let _ = client.wait_type("hello_ok", 1000).await.expect("hello_ok");
+    let stream_id = extract_stream_id(&mut client).await;
+    client
+        .send_env(
+            "audio.begin",
+            None,
+            &audio_begin_commands_client(&stream_id),
+        )
+        .await;
+    let mut frames = FrameGenerator::new(1);
+    frames.send_frames(&mut client, 450).await; // 9 s of audio, all scripted snapshots
+    let events = client.drain(1500).await;
+    let started = events
+        .iter()
+        .filter(|e| e.typ == "recording.started")
+        .count();
+    let finalized = events
+        .iter()
+        .filter(|e| e.typ == "recording.finalized")
+        .count();
+    let texts = events.iter().filter(|e| e.typ == "text").count();
+    assert_eq!(started, 1, "exactly one prompt must start");
+    assert_eq!(finalized, 1, "exactly one prompt must finalize");
+    assert_eq!(texts, 1, "exactly one final text must be delivered");
+    let fin = events
+        .iter()
+        .find(|e| e.typ == "recording.finalized")
+        .expect("finalized event");
+    assert_eq!(fin.payload["status"], json!("ready"));
+    assert_eq!(fin.payload["text"], json!("Открой файл"));
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn puck_error_audio_unavailable_falls_back_immediately() {
     let server = spawn_mock(|_cfg| {}, commands_script()).await;
     let mut client = WsClient::connect_client(&server).await;
