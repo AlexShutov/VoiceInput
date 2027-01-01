@@ -1,6 +1,6 @@
 # Клиент Windows (VoiceInput.exe)
 
-План: `план работы/windows-client/PLAN.md`, `план работы/windows-client/01-app-ui-tray.md`, `план работы/windows-client/02-wasapi-capture.md`, `план работы/windows-client/03-activity-hotkeys-injection.md`, `план работы/windows-client/04-contracts-tests.md`.
+План: `план работы/windows-client/PLAN.md`, `план работы/windows-client/01-app-ui-tray.md`, `план работы/windows-client/02-wasapi-capture.md`, `план работы/windows-client/03-activity-hotkeys-injection.md`, `план работы/windows-client/04-contracts-tests.md`, **подробный план реализации — `план работы/windows-client/05-detailed-implementation-plan.md`** (паритет с реализованным Mac, системные методы Win32/WASAPI, фокус/live-preview/вставка/UIPI, сон/пробуждение, Voice Lock/Archive UI W6).
 
 ## Назначение
 
@@ -10,7 +10,7 @@
 
 ## Захват аудио
 
-- WASAPI (через cpal по плану), ресемпл для TinyASR до 16 кГц; архивный захват исходного качества после завершения промпта (fallback — 16 кГц поток).
+- WASAPI shared mode напрямую через COM (`windows` crate: `IMMDeviceEnumerator`/`IAudioClient`/`IAudioCaptureClient`, event-driven; cpal — допустимая альтернатива), ресемпл `rubato` для TinyASR до 16 кГц; архивный захват исходного качества после завершения промпта (fallback — 16 кГц поток). Детали — `05` §5.
 
 ## Активность, хоткеи, вставка
 

@@ -75,6 +75,7 @@ windows-client/01-app-ui-tray.md           Tauri 2, трей, выбор цел�
 windows-client/02-wasapi-capture.md        WASAPI/cpal захват, ресемпл, архивный захват
 windows-client/03-activity-hotkeys-injection.md GetLastInputInfo, хоткеи, SendInput/буфер, UIPI
 windows-client/04-contracts-tests.md       контракты Rust, тесты, приёмка
+windows-client/05-detailed-implementation-plan.md подробный план реализации: паритет с Mac, Win32/WASAPI API, Voice Lock W6
 device_s3/PLAN.md                               обзор прошивки и среды ESP-IDF
 device_s3/01-hardware-bringup-toolchain.md      установка ESP-IDF/Espressif IDE, пины, BSP, bring-up
 device_s3/02-audio-pipeline.md                  ES7210/I2S stereo 16 кГц, кольца PSRAM, лучеформирование
