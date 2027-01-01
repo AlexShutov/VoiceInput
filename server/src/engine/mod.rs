@@ -3564,6 +3564,7 @@ impl Engine {
                 .unwrap_or(false)
         {
             self.command_stop_deadline_clock = None;
+            tracing::info!("commands auto-enter grace elapsed; finalize without enter");
             let effect = self.command_fsm.handle(&CommandEvent::StopGraceElapsed);
             if let Some(CommandEffect::Finalize { phrase, auto_enter }) = effect {
                 self.finalize_commands_stop(&phrase, auto_enter, now_c, now_w);
@@ -3828,17 +3829,24 @@ impl Engine {
                     if nonempty {
                         stream.last_speech_clock_ms = now_c;
                     }
-                    if is_commands && !puck_muted && nonempty && !preview_only {
-                        // Detection uses the command FSM state and a sample cursor.
+                    if is_commands && !puck_muted && nonempty {
                         let slice = Self::live_command_slice(live);
-                        if detect_stop {
-                            if let Some(m) = live.matcher.detect(PhraseKind::Stop, &slice, false) {
-                                stop_match = Some(m);
+                        // Авторитетные снимки (preview_only=false) двигают команды старт/стоп;
+                        // дельты (preview_only=true) тоже проверяем на суффикс «и ввод»,
+                        // иначе суффикс может прийти позже окна grace из-за каденса 260 мс.
+                        if !preview_only {
+                            if detect_stop {
+                                if let Some(m) =
+                                    live.matcher.detect(PhraseKind::Stop, &slice, false)
+                                {
+                                    stop_match = Some(m);
+                                }
+                            } else if detect_start
+                                && let Some(m) =
+                                    live.matcher.detect(PhraseKind::Start, &slice, false)
+                            {
+                                start_match = Some(m);
                             }
-                        } else if detect_start
-                            && let Some(m) = live.matcher.detect(PhraseKind::Start, &slice, false)
-                        {
-                            start_match = Some(m);
                         }
                         if in_stopping
                             && let Some(pending) = &pending_stop
@@ -3853,6 +3861,18 @@ impl Engine {
                             phrase.auto_enter = true;
                             phrase.end_sample = end;
                             auto_match = Some(phrase);
+                        }
+                        if let Some(m) = stop_match.as_mut()
+                            && !m.auto_enter
+                            && let Some((_, end)) = detect_auto_enter_suffix(
+                                &slice,
+                                m.end_sample,
+                                &self.auto_enter_suffixes,
+                                self.cfg.dictation.command_fuzzy_max_distance,
+                            )
+                        {
+                            m.auto_enter = true;
+                            m.end_sample = end;
                         }
                     }
                     if self.cfg.dictation.preview_enabled
@@ -3961,6 +3981,18 @@ impl Engine {
                             phrase.end_sample = end;
                             auto_match = Some(phrase);
                         }
+                        if let Some(m) = stop_match.as_mut()
+                            && !m.auto_enter
+                            && let Some((_, end)) = detect_auto_enter_suffix(
+                                &slice,
+                                m.end_sample,
+                                &self.auto_enter_suffixes,
+                                self.cfg.dictation.command_fuzzy_max_distance,
+                            )
+                        {
+                            m.auto_enter = true;
+                            m.end_sample = end;
+                        }
                     }
                 }
                 AsrEvent::Replace { words } => {
@@ -4023,6 +4055,12 @@ impl Engine {
         now_c: u64,
         now_w: u64,
     ) {
+        tracing::info!(
+            auto_enter,
+            start_sample = phrase.start_sample,
+            end_sample = phrase.end_sample,
+            "commands stop finalized"
+        );
         self.command_stop_deadline_clock = None;
         let end_guard = self.cfg.dictation.end_guard_ms as u64 * 16;
         let raw_end = phrase.start_sample.saturating_sub(end_guard);
@@ -4121,11 +4159,19 @@ impl Engine {
                     live.matcher.reset();
                     live.partial_words.clear();
                 }
+                let phrase_start = phrase.start_sample;
+                let phrase_end = phrase.end_sample;
                 let effect = self.command_fsm.handle(&CommandEvent::StopDetected(phrase));
                 match effect {
                     Some(CommandEffect::StartGraceStop { .. }) => {
-                        self.command_stop_deadline_clock =
-                            Some(now_c + self.cfg.dictation.auto_enter_grace_ms.max(50));
+                        let deadline = now_c + self.cfg.dictation.auto_enter_grace_ms.max(50);
+                        tracing::info!(
+                            grace_ms = self.cfg.dictation.auto_enter_grace_ms,
+                            phrase_start,
+                            phrase_end,
+                            "commands short stop; waiting auto-enter suffix"
+                        );
+                        self.command_stop_deadline_clock = Some(deadline);
                     }
                     Some(CommandEffect::Finalize { phrase, auto_enter }) => {
                         self.finalize_commands_stop(&phrase, auto_enter, now_c, now_w);
@@ -4147,6 +4193,10 @@ impl Engine {
                     .command_fsm
                     .handle(&CommandEvent::AutoEnterConfirmed(phrase));
                 if let Some(CommandEffect::Finalize { phrase, auto_enter }) = effect {
+                    tracing::info!(
+                        suffix_end = phrase.end_sample,
+                        "commands auto-enter suffix confirmed"
+                    );
                     self.finalize_commands_stop(&phrase, auto_enter, now_c, now_w);
                 }
             }
