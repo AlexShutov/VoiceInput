@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VoiceInput — Local AI Voice Typing &amp; Dictation for macOS, Windows &amp; ESP32-S3</title>
+  <meta name="description" content="VoiceInput is a free, open-source, privacy-first local voice typing and AI dictation app for macOS, Windows and ESP32-S3. Real-time streaming speech-to-text, voice commands, automatic Enter, multi-device routing and a lossless searchable archive. Local alternative to Wispr Flow, Superwhisper and Whisper.">
+  <meta name="keywords" content="voice input, voice typing, AI dictation, speech-to-text, local speech recognition, offline dictation, macOS voice typing, Windows voice typing, ESP32-S3 microphone, Wispr Flow alternative, Superwhisper alternative, Whisper alternative, TinyASR, MLX, Rust, Tauri, privacy-first, open source">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="VoiceInput — Local AI Voice Typing &amp; Dictation">
+  <meta property="og:description" content="Speak. See text appear live. Press Enter by voice. 100% local, private, open-source voice typing for macOS, Windows and an ESP32-S3 puck.">
+  <meta property="og:url" content="https://alexshutov.github.io/VoiceInput/">
+  <meta property="og:image" content="https://alexshutov.github.io/VoiceInput/assets/banner.svg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="VoiceInput — Local AI Voice Typing &amp; Dictation">
+  <meta name="twitter:description" content="Free, local-first, open-source voice typing with real-time streaming ASR, voice commands, auto-Enter and multi-device routing.">
+  <meta name="twitter:image" content="https://alexshutov.github.io/VoiceInput/assets/banner.svg">
+  <link rel="canonical" href="https://alexshutov.github.io/VoiceInput/">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "VoiceInput",
+    "url": "https://github.com/AlexShutov/VoiceInput",
+    "description": "Free, open-source, privacy-first local voice typing and AI dictation for macOS, Windows and ESP32-S3: real-time streaming speech-to-text, voice commands, automatic Enter, multi-device routing, lossless FLAC archive with full-text search.",
+    "applicationCategory": "ProductivityApplication",
+    "operatingSystem": "macOS, Windows",
+    "softwareRequirements": "Apple Silicon for local MLX speech recognition",
+    "license": "https://github.com/AlexShutov/VoiceInput",
+    "featureList": [
+      "Local offline speech-to-text",
+      "Real-time streaming live typing",
+      "Voice commands and automatic Enter",
+      "Multi-device routing hub",
+      "Lossless FLAC archive with FTS5 search",
+      "ESP32-S3 hardware puck",
+      "Focus-safe text injection",
+      "Open protocol and HTTP API"
+    ],
+    "sameAs": ["https://github.com/AlexShutov/VoiceInput"]
+  }
+  </script>
+  <style>
+    :root{--bg:#070b16;--panel:rgba(255,255,255,.055);--line:rgba(255,255,255,.12);--text:#f6f8ff;--muted:#a9b4d0;--cyan:#67e8f9;--violet:#a78bfa;--pink:#f9a8d4;--green:#4ade80;}
+    *{box-sizing:border-box}html{scroll-behavior:smooth}
+    body{margin:0;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);line-height:1.6;overflow-x:hidden}
+    a{color:inherit;text-decoration:none}
+    .wrap{width:min(1120px,92vw);margin:0 auto}
+    .aurora{position:fixed;inset:0;z-index:-1;background:
+      radial-gradient(60vw 60vw at 82% -8%,rgba(139,92,246,.27),transparent 65%),
+      radial-gradient(55vw 55vw at 8% 38%,rgba(34,211,238,.16),transparent 65%),
+      radial-gradient(45vw 45vw at 78% 82%,rgba(244,114,182,.12),transparent 65%),var(--bg)}
+    header{padding:22px 0;border-bottom:1px solid var(--line);backdrop-filter:blur(10px);position:sticky;top:0;background:rgba(7,11,22,.72);z-index:10}
+    .nav{display:flex;align-items:center;justify-content:space-between;gap:18px}
+    .brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:-.4px;font-size:20px}
+    .logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,var(--cyan),var(--violet),var(--pink));display:grid;place-items:center;color:#08101c;font-weight:900}
+    nav a{color:var(--muted);margin-left:20px;font-size:14px}nav a:hover{color:#fff}
+    .hero{padding:88px 0 58px;text-align:center}
+    .eyebrow{display:inline-flex;gap:8px;align-items:center;padding:7px 14px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--cyan);font-size:13px;font-weight:600}
+    h1{font-size:clamp(40px,7vw,76px);line-height:1.02;letter-spacing:-3px;margin:22px 0 18px;font-weight:850}
+    .grad{background:linear-gradient(100deg,var(--cyan),var(--violet) 52%,var(--pink));-webkit-background-clip:text;background-clip:text;color:transparent}
+    .lead{max-width:790px;margin:0 auto 28px;font-size:clamp(17px,2.2vw,21px);color:#cbd5f5}
+    .cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+    .btn{padding:13px 22px;border-radius:12px;font-weight:700;border:1px solid var(--line);background:var(--panel)}
+    .btn.primary{background:linear-gradient(100deg,var(--cyan),var(--violet));color:#08101c;border:0;box-shadow:0 12px 40px rgba(139,92,246,.35)}
+    .chips{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:26px}
+    .chip{padding:7px 13px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--muted);font-size:13px}
+    .hero-art{margin:46px auto 0;max-width:1020px;border-radius:22px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 90px rgba(0,0,0,.45)}
+    .hero-art img{display:block;width:100%}
+    section{padding:64px 0}
+    .kicker{color:var(--cyan);font-weight:700;font-size:13px;letter-spacing:1.6px;text-transform:uppercase}
+    h2{font-size:clamp(28px,4vw,44px);letter-spacing:-1.3px;line-height:1.1;margin:10px 0 12px}
+    .sub{color:var(--muted);max-width:720px;font-size:17px}
+    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:34px}
+    .card{padding:22px;border:1px solid var(--line);border-radius:18px;background:var(--panel);transition:transform .2s,border-color .2s}
+    .card:hover{transform:translateY(-3px);border-color:rgba(167,139,250,.5)}
+    .ico{font-size:22px;margin-bottom:10px}
+    .card h3{margin:0 0 8px;font-size:17px;letter-spacing:-.3px}
+    .card p{margin:0;color:var(--muted);font-size:14px}
+    .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:34px}
+    .stat{padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--panel);text-align:center}
+    .stat b{display:block;font-size:28px;letter-spacing:-1px;background:linear-gradient(90deg,var(--cyan),var(--pink));-webkit-background-clip:text;background-clip:text;color:transparent}
+    .stat span{font-size:13px;color:var(--muted)}
+    .flow{margin-top:34px;display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+    .step{padding:20px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
+    .step small{color:var(--cyan);font-weight:800}.step b{display:block;margin:8px 0 6px}.step p{margin:0;color:var(--muted);font-size:14px}
+    .compare{width:100%;border-collapse:separate;border-spacing:0;margin-top:30px;border:1px solid var(--line);border-radius:16px;overflow:hidden;font-size:14px}
+    .compare th,.compare td{padding:13px 16px;border-bottom:1px solid var(--line);text-align:left}
+    .compare th{background:rgba(255,255,255,.05);font-size:13px;color:#dbe4ff}
+    .compare td:not(:first-child){text-align:center}.compare tr:last-child td{border-bottom:0}
+    .yes{color:var(--green);font-weight:700}.no{color:#7c87a3}.road{color:#fbbf24}
+    .cols{display:grid;grid-template-columns:1.05fr .95fr;gap:22px;margin-top:32px}
+    pre{margin:0;padding:20px;border-radius:16px;background:#050914;border:1px solid var(--line);overflow:auto;font-size:13.5px;line-height:1.7;color:#cfe0ff}
+    .note{margin-top:14px;padding:16px;border-radius:14px;border:1px solid rgba(103,232,249,.25);background:rgba(103,232,249,.06);color:#bdeeff;font-size:14px}
+    .roadmap{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:30px}
+    .road-item{padding:15px 17px;border:1px solid var(--line);border-radius:14px;background:var(--panel);display:flex;gap:11px;align-items:flex-start}
+    .road-item .dot{color:var(--green);font-weight:900}.road-item .dot.todo{color:#fbbf24}
+    footer{padding:46px 0 60px;border-top:1px solid var(--line);text-align:center;color:var(--muted)}
+    footer .big{font-size:24px;color:#fff;font-weight:800;letter-spacing:-.6px;margin-bottom:8px}
+    @media(max-width:900px){.grid,.stats,.flow{grid-template-columns:1fr 1fr}.cols{grid-template-columns:1fr}.roadmap{grid-template-columns:1fr}}
+    @media(max-width:600px){.grid,.stats,.flow{grid-template-columns:1fr}nav{display:none}.hero{padding-top:56px}}
+  </style>
+</head>
+<body>
+<div class="aurora"></div>
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="./"><span class="logo">V</span> VoiceInput</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#compare">Compare</a>
+      <a href="#quickstart">Quick start</a>
+      <a href="https://github.com/AlexShutov/VoiceInput">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero wrap">
+    <span class="eyebrow">Open source · Local-first · Privacy-first</span>
+    <h1>Your voice.<br><span class="grad">Your machine.</span> Your text.</h1>
+    <p class="lead">VoiceInput is a fast, free alternative to Wispr Flow, Superwhisper and cloud dictation. Real-time speech-to-text runs locally on your Mac — text appears in any app as you speak, voice commands finish the prompt and press Enter for you, and your dictations stay in a private searchable archive.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/AlexShutov/VoiceInput">Get VoiceInput on GitHub</a>
+      <a class="btn" href="https://github.com/AlexShutov/VoiceInput/stargazers">Star the project</a>
+    </div>
+    <div class="chips">
+      <span class="chip">macOS app ready</span>
+      <span class="chip">Windows &amp; ESP32-S3 puck in development</span>
+      <span class="chip">Rust · Tauri 2 · MLX · TinyASR</span>
+      <span class="chip">No cloud · No subscription</span>
+    </div>
+    <div class="hero-art"><img src="assets/banner.svg" alt="VoiceInput local AI voice typing"></div>
+  </section>
+
+  <section id="features" class="wrap">
+    <span class="kicker">Why VoiceInput</span>
+    <h2>Dictation that feels instant — and stays private</h2>
+    <p class="sub">Everything runs on your own hardware. No audio uploaded, no account, no monthly fee — just fast local speech recognition with thoughtful details that make long dictations pleasant.</p>
+    <div class="stats">
+      <div class="stat"><b>100%</b><span>local &amp; offline</span></div>
+      <div class="stat"><b>~19.9×</b><span>realtime final pass (bench)</span></div>
+      <div class="stat"><b>live</b><span>streaming preview typing</span></div>
+      <div class="stat"><b>∞</b><span>local archive history</span></div>
+    </div>
+    <div class="grid">
+      <div class="card"><div class="ico">✦</div><h3>Real-time live typing</h3><p>Partial text appears while you speak and is replaced with the final transcript using a minimal diff — no flicker, no full-field erase, no slowdown on long prompts.</p></div>
+      <div class="card"><div class="ico">⌘</div><h3>Voice commands</h3><p>Start and stop by voice, or say «конец промпта и ввод» to finish and submit automatically. Repeated commands never restart a prompt, and focus switches cancel safely.</p></div>
+      <div class="card"><div class="ico">◎</div><h3>Multi-device hub</h3><p>One local hub routes dictation between Macs, Windows PCs and a dedicated ESP32-S3 puck. Instant fallback if a microphone is unavailable, seamless reconnect and resume.</p></div>
+      <div class="card"><div class="ico">▣</div><h3>Lossless archive</h3><p>Every prompt is stored as FLAC lossless audio plus a transcript in SQLite with full-text search, replay, JSON export and HTTP API access.</p></div>
+      <div class="card"><div class="ico">⌁</div><h3>Any app, safe insertion</h3><p>Types into the focused field of editors, terminals, browsers, notes and messengers. If you switch apps mid-dictation, VoiceInput cancels instead of typing into the wrong window.</p></div>
+      <div class="card"><div class="ico">◆</div><h3>Open protocol &amp; architecture</h3><p>Rust protocol crate, WebSocket/HTTP contracts, golden fixtures, documented hardware pin map and a local MLX ASR pipeline — built to extend and self-host.</p></div>
+    </div>
+  </section>
+
+  <section id="how" class="wrap">
+    <span class="kicker">How it works</span>
+    <h2>Local streaming speech-to-text, end to end</h2>
+    <p class="sub">A persistent streaming session keeps recognition fast and continuous; voice-command detection is guarded by an explicit finite-state machine; final transcripts are delivered to the chosen device.</p>
+    <div class="flow">
+      <div class="step"><small>01</small><b>Capture</b><p>Your Mac, PC or ESP32-S3 puck streams 20 ms PCM frames over a local WebSocket.</p></div>
+      <div class="step"><small>02</small><b>Stream &amp; understand</b><p>TinyASR over MLX produces live partials; a command FSM detects start, stop and auto-Enter phrases.</p></div>
+      <div class="step"><small>03</small><b>Finalize</b><p>The hub trims audio precisely, runs the higher-quality final pass, archives FLAC and transcript.</p></div>
+      <div class="step"><small>04</small><b>Deliver</b><p>The target app receives minimal-diff preview updates, inserts the final text and presses Enter if asked.</p></div>
+    </div>
+  </section>
+
+  <section id="compare" class="wrap">
+    <span class="kicker">Compare</span>
+    <h2>Local, open and multi-device by design</h2>
+    <p class="sub">A privacy-first open-source alternative to cloud dictation tools and single-device speech apps.</p>
+    <table class="compare">
+      <thead><tr><th>Feature</th><th>VoiceInput</th><th>Wispr Flow</th><th>Superwhisper</th><th>macOS Dictation</th><th>Whisper CLI</th></tr></thead>
+      <tbody>
+        <tr><td>Fully local / offline</td><td class="yes">Yes</td><td class="no">Cloud</td><td>Partial</td><td>Partial</td><td class="yes">Yes</td></tr>
+        <tr><td>Real-time streaming live typing</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="no">No</td></tr>
+        <tr><td>Multi-device routing hub</td><td class="yes">Yes</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+        <tr><td>Dedicated hardware puck</td><td class="road">Roadmap</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+        <tr><td>Voice start/stop + auto-Enter</td><td class="yes">Yes</td><td>Limited</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+        <tr><td>Lossless archive + full-text search</td><td class="yes">Yes</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+        <tr><td>Self-hosted / open protocol</td><td class="yes">Yes</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="yes">Yes</td></tr>
+        <tr><td>Free &amp; open source</td><td class="yes">Yes</td><td>Freemium</td><td>Freemium</td><td class="yes">Free</td><td class="yes">Yes</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="quickstart" class="wrap">
+    <span class="kicker">Quick start</span>
+    <h2>Self-host your dictation in minutes</h2>
+    <div class="cols">
+      <div>
+        <pre><code># 1. Clone the monorepo
+git clone https://github.com/AlexShutov/VoiceInput.git
+cd VoiceInput
+
+# 2. Build &amp; install the local hub (LaunchAgent, port 8720)
+bash server/scripts/install.sh
+
+# 3. Build the macOS client
+bash mac-client/scripts/build_app.sh
+open mac-client/src-tauri/target/release/bundle/macos/VoiceInput.app</code></pre>
+        <div class="note">Requirements: Apple Silicon Mac for local MLX speech recognition, Rust toolchain, Tauri 2 prerequisites. Full setup, tokens, model installation and troubleshooting: <a href="https://github.com/AlexShutov/VoiceInput/blob/main/server/docs/RUNBOOK.md" style="text-decoration:underline">server/docs/RUNBOOK.md</a>.</div>
+      </div>
+      <div>
+        <div class="roadmap">
+          <div class="road-item"><span class="dot">✓</span><div><b>Protocol + local hub</b><br><span style="color:var(--muted);font-size:13px">Streaming ASR, voice commands FSM, FLAC archive, SQLite FTS5</span></div></div>
+          <div class="road-item"><span class="dot">✓</span><div><b>macOS client</b><br><span style="color:var(--muted);font-size:13px">Live typing, focus tracking, auto-Enter, push-to-talk</span></div></div>
+          <div class="road-item"><span class="dot">✓</span><div><b>Reliability</b><br><span style="color:var(--muted);font-size:13px">Graceful shutdown, instant fallback, resume after reconnect</span></div></div>
+          <div class="road-item"><span class="dot todo">◌</span><div><b>Windows client</b><br><span style="color:var(--muted);font-size:13px">WASAPI capture, tray, hotkeys, injection parity</span></div></div>
+          <div class="road-item"><span class="dot todo">◌</span><div><b>ESP32-S3 puck</b><br><span style="color:var(--muted);font-size:13px">Stereo capture, round LVGL UI, touch/button wake, deep sleep</span></div></div>
+          <div class="road-item"><span class="dot todo">◌</span><div><b>Extras</b><br><span style="color:var(--muted);font-size:13px">BLE control, ambient room mode, MLX slot pool</span></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="big">Your voice should stay yours.</div>
+    <p>VoiceInput — local AI voice typing &amp; dictation for macOS, Windows and ESP32-S3.<br>Open source. Privacy-first. Built with Rust, Tauri 2, MLX and TinyASR.</p>
+    <p><a href="https://github.com/AlexShutov/VoiceInput" style="text-decoration:underline">GitHub repository</a> · <a href="https://github.com/AlexShutov/VoiceInput/stargazers" style="text-decoration:underline">Star VoiceInput</a> · <a href="https://github.com/AlexShutov/VoiceInput/blob/main/README.md" style="text-decoration:underline">README</a></p>
+  </div>
+</footer>
+</body>
+</html>

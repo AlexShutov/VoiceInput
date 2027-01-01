@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="VoiceInput — local AI voice typing and dictation">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090d1a"/>
+      <stop offset="0.55" stop-color="#121a33"/>
+      <stop offset="1" stop-color="#0f2e3a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6ee7ff"/>
+      <stop offset="0.5" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="14"/></filter>
+  </defs>
+  <rect width="1280" height="360" fill="url(#bg)"/>
+  <circle cx="1120" cy="60" r="150" fill="#8b5cf6" opacity="0.18" filter="url(#glow)"/>
+  <circle cx="150" cy="330" r="170" fill="#22d3ee" opacity="0.14" filter="url(#glow)"/>
+  <!-- waveform -->
+  <g stroke="url(#accent)" stroke-width="7" stroke-linecap="round" opacity="0.9">
+    <line x1="80" y1="250" x2="80" y2="280"/>
+    <line x1="112" y1="225" x2="112" y2="295"/>
+    <line x1="144" y1="190" x2="144" y2="315"/>
+    <line x1="176" y1="235" x2="176" y2="285"/>
+    <line x1="208" y1="160" x2="208" y2="330"/>
+    <line x1="240" y1="215" x2="240" y2="290"/>
+    <line x1="272" y1="185" x2="272" y2="315"/>
+    <line x1="304" y1="240" x2="304" y2="280"/>
+  </g>
+  <!-- microphone -->
+  <g transform="translate(360 120)">
+    <rect x="16" y="0" width="48" height="82" rx="24" fill="url(#accent)"/>
+    <path d="M0 58a40 40 0 0 0 80 0" fill="none" stroke="#e2e8f0" stroke-width="7" stroke-linecap="round"/>
+    <line x1="40" y1="98" x2="40" y2="124" stroke="#e2e8f0" stroke-width="7" stroke-linecap="round"/>
+    <line x1="18" y1="124" x2="62" y2="124" stroke="#e2e8f0" stroke-width="7" stroke-linecap="round"/>
+  </g>
+  <text x="470" y="178" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="88" font-weight="800" fill="#f8fafc" letter-spacing="-2">VoiceInput</text>
+  <text x="472" y="222" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="25" font-weight="500" fill="#a5b4fc">Local AI voice typing &amp; dictation for macOS, Windows &amp; ESP32-S3 puck</text>
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="18" font-weight="600" fill="#0b1020">
+    <rect x="472" y="255" width="150" height="40" rx="20" fill="#67e8f9"/>
+    <text x="547" y="281" text-anchor="middle">100% local</text>
+    <rect x="638" y="255" width="210" height="40" rx="20" fill="#a78bfa"/>
+    <text x="743" y="281" text-anchor="middle">real-time streaming</text>
+    <rect x="864" y="255" width="260" height="40" rx="20" fill="#f9a8d4"/>
+    <text x="994" y="281" text-anchor="middle">multi-device routing</text>
+  </g>
+</svg>
