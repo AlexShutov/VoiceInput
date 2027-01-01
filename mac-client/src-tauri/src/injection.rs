@@ -103,6 +103,7 @@ pub trait InjectionEnv: Send + Sync {
     fn post_cmd_v(&self);
     fn post_unicode(&self, text: &str, char_delay_ms: u32);
     fn post_backspaces(&self, _count: u32) {}
+    fn press_enter(&self) {}
     fn sleep_ms(&self, ms: u32);
 }
 
@@ -117,6 +118,8 @@ pub trait TextInjector: Send + Sync {
         expected_focus_pid: Option<i32>,
     ) -> InjectReport;
     fn has_accessibility(&self) -> bool;
+    /// Нажать Enter после успешной вставки (команда «конец промпта и ввод»).
+    fn press_enter(&self, expected_focus_pid: Option<i32>) -> bool;
 }
 
 /// Вставка текста в фокусное поле: Clipboard+Cmd+V с восстановлением буфера либо Unicode-печать.
@@ -226,6 +229,19 @@ impl TextInjector for ClipboardInjector {
     fn has_accessibility(&self) -> bool {
         self.env.accessibility_trusted()
     }
+
+    fn press_enter(&self, expected_focus_pid: Option<i32>) -> bool {
+        if !self.env.accessibility_trusted() || self.env.secure_input_enabled() {
+            return false;
+        }
+        if let Some(expected) = expected_focus_pid {
+            if self.env.frontmost_pid() != Some(expected) {
+                return false;
+            }
+        }
+        self.env.press_enter();
+        true
+    }
 }
 
 pub struct MacClipboard;
@@ -315,6 +331,10 @@ impl InjectionEnv for MacInjectionEnv {
 
     fn post_backspaces(&self, count: u32) {
         platform_mac::post_backspaces(count);
+    }
+
+    fn press_enter(&self) {
+        platform_mac::post_enter();
     }
 
     fn sleep_ms(&self, ms: u32) {
@@ -423,6 +443,7 @@ mod tests {
         secure: bool,
         cmd_v_posts: Mutex<u32>,
         unicode_posts: Mutex<Vec<String>>,
+        enter_posts: Mutex<u32>,
         sleeps: Mutex<Vec<u32>>,
     }
 
@@ -452,6 +473,10 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .push(text.to_string());
+        }
+
+        fn press_enter(&self) {
+            *self.enter_posts.lock().expect("lock") += 1;
         }
 
         fn sleep_ms(&self, ms: u32) {
@@ -650,6 +675,29 @@ mod tests {
             env.unicode_posts.lock().expect("lock").as_slice(),
             ["текст"]
         );
+    }
+
+    #[test]
+    fn press_enter_requires_same_focus_and_posts_once() {
+        let cb = Arc::new(FakeClipboard::new(None));
+        let env = Arc::new(FakeEnv {
+            trusted: true,
+            frontmost_pid: Some(111),
+            ..FakeEnv::default()
+        });
+        let injector = ClipboardInjector::new(cb, env.clone());
+        assert!(injector.press_enter(Some(111)));
+        assert_eq!(*env.enter_posts.lock().expect("lock"), 1);
+        assert!(!injector.press_enter(Some(222)));
+        assert_eq!(*env.enter_posts.lock().expect("lock"), 1);
+        let untrusted = FakeEnv {
+            trusted: false,
+            frontmost_pid: Some(111),
+            ..FakeEnv::default()
+        };
+        let injector2 =
+            ClipboardInjector::new(Arc::new(FakeClipboard::new(None)), Arc::new(untrusted));
+        assert!(!injector2.press_enter(Some(111)));
     }
 
     #[test]

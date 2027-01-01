@@ -248,11 +248,28 @@ fn main() {
         inject: true,
         mode: "paste".into(),
         created_at_ms: 1_767_225_605_200,
+        auto_enter: false,
     });
     write_json(
         &dir,
         "server_to_client_text.json",
         &text.encode(None, Some(1_767_225_605_210)).unwrap(),
+    );
+    let text_auto = ServerToClient::Text(TextPayload {
+        prompt_id: prompt_id.into(),
+        transcript_id: Some(transcript_id.into()),
+        text: "Открой файл".into(),
+        language: "ru".into(),
+        final_: true,
+        inject: true,
+        mode: "paste".into(),
+        created_at_ms: 1_767_225_605_200,
+        auto_enter: true,
+    });
+    write_json(
+        &dir,
+        "server_to_client_text_auto_enter.json",
+        &text_auto.encode(None, Some(1_767_225_605_210)).unwrap(),
     );
 
     let puck_error = PuckToServer::Error(ErrorPayload {

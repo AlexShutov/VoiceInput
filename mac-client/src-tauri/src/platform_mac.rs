@@ -895,6 +895,26 @@ pub fn post_unicode_string(text: &str) {
     }
 }
 
+pub fn post_enter() {
+    unsafe {
+        let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+        let down = CGEventCreateKeyboardEvent(source, 36, true);
+        let up = CGEventCreateKeyboardEvent(source, 36, false);
+        if !down.is_null() {
+            CGEventPost(K_CG_HID_EVENT_TAP, down);
+            CFRelease(down);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        if !up.is_null() {
+            CGEventPost(K_CG_HID_EVENT_TAP, up);
+            CFRelease(up);
+        }
+        if !source.is_null() {
+            CFRelease(source);
+        }
+    }
+}
+
 pub fn post_backspaces(count: u32) {
     if count == 0 {
         return;

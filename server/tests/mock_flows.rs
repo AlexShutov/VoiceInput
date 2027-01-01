@@ -767,6 +767,162 @@ async fn cumulative_partial_commands_do_not_repeat_prompt() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_auto_enter_phrase_sets_text_flag() {
+    let server = spawn_mock(|_cfg| {}, commands_auto_enter_script()).await;
+    let mut ws = WsClient::connect_client(&server).await;
+    let client_id = valid_uuid();
+    ws.send_env("hello", None, &client_hello(&client_id, "Mac", "mac", true))
+        .await;
+    let _ = ws.wait_type("hello_ok", 1000).await.expect("hello_ok");
+    let stream_id = extract_stream_id(&mut ws).await;
+    ws.send_env(
+        "audio.begin",
+        None,
+        &audio_begin_commands_client(&stream_id),
+    )
+    .await;
+    let mut frames = FrameGenerator::new(1);
+    frames.send_frames(&mut ws, 400).await;
+    let events = ws.collect_until(4000, |e| e.typ == "text").await;
+    let started = events
+        .iter()
+        .filter(|e| e.typ == "recording.started")
+        .count();
+    let finalized = events
+        .iter()
+        .filter(|e| e.typ == "recording.finalized")
+        .count();
+    assert_eq!(started, 1);
+    assert_eq!(finalized, 1);
+    let text = events
+        .iter()
+        .find(|e| e.typ == "text")
+        .expect("text delivered");
+    assert_eq!(text.payload["text"], json!("Открой файл"));
+    assert_eq!(text.payload["auto_enter"], json!(true));
+    ws.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_auto_enter_suffix_within_grace_window() {
+    let server = spawn_mock(|_cfg| {}, commands_auto_enter_grace_script()).await;
+    let mut ws = WsClient::connect_client(&server).await;
+    let client_id = valid_uuid();
+    ws.send_env("hello", None, &client_hello(&client_id, "Mac", "mac", true))
+        .await;
+    let _ = ws.wait_type("hello_ok", 1000).await.expect("hello_ok");
+    let stream_id = extract_stream_id(&mut ws).await;
+    ws.send_env(
+        "audio.begin",
+        None,
+        &audio_begin_commands_client(&stream_id),
+    )
+    .await;
+    let mut frames = FrameGenerator::new(1);
+    frames.send_frames(&mut ws, 400).await;
+    let events = ws.collect_until(4000, |e| e.typ == "text").await;
+    let started = events
+        .iter()
+        .filter(|e| e.typ == "recording.started")
+        .count();
+    let finalized = events
+        .iter()
+        .filter(|e| e.typ == "recording.finalized")
+        .count();
+    assert_eq!(started, 1);
+    assert_eq!(finalized, 1);
+    let text = events
+        .iter()
+        .find(|e| e.typ == "text")
+        .expect("text delivered");
+    assert_eq!(text.payload["auto_enter"], json!(true));
+    ws.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_start_phrase_does_not_restart_prompt() {
+    use voice_input_server::asr::mock::{MockScript, MockStreamEvent, MockWord};
+    let mw = |t: &str, s: f32, e: f32| MockWord {
+        text: t.to_string(),
+        start_s: s,
+        end_s: e,
+    };
+    let script = MockScript {
+        stream_events: vec![
+            MockStreamEvent {
+                at_sample: 16_000,
+                event: "commit".into(),
+                words: vec![mw("начало", 0.3, 0.7), mw("промпта", 0.75, 0.8)],
+                ..Default::default()
+            },
+            MockStreamEvent {
+                at_sample: 16_000 * 4,
+                event: "commit".into(),
+                words: vec![
+                    mw("открой", 1.8, 2.4),
+                    mw("начало", 2.5, 3.0),
+                    mw("промпта", 3.1, 3.6),
+                ],
+                ..Default::default()
+            },
+            MockStreamEvent {
+                at_sample: 16_000 * 6,
+                event: "commit".into(),
+                words: vec![mw("конец", 4.6, 5.2), mw("промпта", 5.25, 6.0)],
+                ..Default::default()
+            },
+        ],
+        final_text: "Открой начало промпта файл".into(),
+        final_words: vec![
+            mw("Открой", 0.5, 1.2),
+            mw("начало", 1.3, 1.8),
+            mw("промпта", 1.9, 2.4),
+            mw("файл", 2.5, 3.0),
+        ],
+        fail_final: false,
+        fail_stream: false,
+        final_delay_ms: 0,
+    };
+    let server = spawn_mock(|_cfg| {}, script).await;
+    let mut ws = WsClient::connect_client(&server).await;
+    let client_id = valid_uuid();
+    ws.send_env("hello", None, &client_hello(&client_id, "Mac", "mac", true))
+        .await;
+    let _ = ws.wait_type("hello_ok", 1000).await.expect("hello_ok");
+    let stream_id = extract_stream_id(&mut ws).await;
+    ws.send_env(
+        "audio.begin",
+        None,
+        &audio_begin_commands_client(&stream_id),
+    )
+    .await;
+    let mut frames = FrameGenerator::new(1);
+    frames.send_frames(&mut ws, 400).await;
+    let events = ws.collect_until(4000, |e| e.typ == "text").await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.typ == "recording.started")
+            .count(),
+        1,
+        "repeated start phrase must not restart"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.typ == "recording.finalized")
+            .count(),
+        1
+    );
+    let text = events.iter().find(|e| e.typ == "text").expect("text");
+    assert_eq!(text.payload["text"], json!("Открой начало промпта файл"));
+    ws.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn puck_error_audio_unavailable_falls_back_immediately() {
     let server = spawn_mock(|_cfg| {}, commands_script()).await;
     let mut client = WsClient::connect_client(&server).await;

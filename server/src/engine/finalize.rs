@@ -157,7 +157,7 @@ pub async fn finalize_task(
                 &meta.start_phrase_span,
                 &meta.stop_phrase_span,
                 &cfg.dictation.commands,
-                &cfg.dictation.stop_commands,
+                &cfg.dictation.all_stop_phrases(),
                 cfg.dictation.command_fuzzy_max_distance,
             );
             if cleaned_text.trim().is_empty() {
@@ -485,7 +485,11 @@ pub fn clean_final_words(
     if start_span.is_some() || stop_span.is_some() {
         for _ in 0..8 {
             let mut found: Option<(usize, usize)> = None;
-            for phrase in start_toks.iter().chain(stop_toks.iter()) {
+            // Strip leaked stop phrases anywhere (timestamps near boundary), but keep
+            // repeated start phrases inside the dictation text untouched: "начало промпта"
+            // said during recording is content, not a new start command, and the FSM
+            // ignores Start events while Recording.
+            for phrase in stop_toks.iter() {
                 if phrase.len() <= ws.len() {
                     for start_at in 0..=ws.len() - phrase.len() {
                         if phrase_matches_at(&ws, start_at, phrase, fuzzy, &norm) {
@@ -707,6 +711,57 @@ mod tests {
             1,
         );
         assert_eq!(text, "1, 2, 3, тест, тест.");
+    }
+
+    #[test]
+    fn clean_final_keeps_repeated_start_phrase_inside_text() {
+        let starts = vec!["начало промпта".to_string()];
+        let stops = vec!["конец промпта".to_string()];
+        let words = vec![
+            w("Открой"),
+            w("начало"),
+            w("промпта"),
+            w("файл"),
+            w("конец"),
+            w("промпта"),
+        ];
+        let (text, _) = clean_final_words(
+            "Открой начало промпта файл конец промпта",
+            &words,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "Открой начало промпта файл");
+    }
+
+    #[test]
+    fn clean_final_strips_auto_enter_stop_phrase() {
+        let starts = vec!["начало промпта".to_string()];
+        let stops = vec![
+            "конец промпта".to_string(),
+            "конец промпта и ввод".to_string(),
+        ];
+        let words = vec![
+            w("Открой"),
+            w("файл"),
+            w("конец"),
+            w("промпта"),
+            w("и"),
+            w("ввод"),
+        ];
+        let (text, _) = clean_final_words(
+            "Открой файл конец промпта и ввод",
+            &words,
+            &Some((0, 100)),
+            &Some((200, 300)),
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "Открой файл");
     }
 
     #[test]
