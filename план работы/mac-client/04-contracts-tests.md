@@ -1,5 +1,7 @@
 # macOS-клиент 04 — Контракты, конфиг, тесты, этапы
 
+> **Редакция 2027-01-01 (Voice Lock):** в **B5** добавить контракты Voice Lock/Archive UI (teleprompter reducer по progress-фикстурам сервера, enrollment orchestration, per-device delete/disable, `enroll.approve`, HUD `biometric.state`, archive storage status/dialog/fallback/clear, локальная папка `voiceprint.json`); этапы — B5 (Voice Lock + Archive UI) → Gate G-Mac → U1 редизайн настроек (`Biometric log/03`); тесты 101 не регрессируют, `npm run build` обязателен. Дизайн — `Biometric log/02_plan.md` §11, §13; аудит `05_audit_2027-01-01.md`.
+
 ## 1. Конфигурация клиента (`config.json`, 0600)
 
 Путь: `~/Library/Application Support/com.alex.voiceinput.mac/config.json`. Создаётся при первом запуске; токен подставляется установщиком/пользователем. Не логировать значение токена.

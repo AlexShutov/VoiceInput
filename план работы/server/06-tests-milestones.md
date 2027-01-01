@@ -1,5 +1,7 @@
 # Сервер 06 — Тесты, критерии приёмки, этапы реализации
 
+> **Редакция 2027-01-01 (Voice Lock):** серверные этапы Voice Lock — **B1** контракты/фикстуры → **B2** ядро биометрии (модель/fbank/CMVN parity, `ort`, Mock, envelope/registry) → **B3** рантайм-гейты/enrollment/телепромптер/disable-unbind → **B4** dual archive strategy/API (MockPuck LCD/MockAmoled); подробные тесты/приёмка — `Biometric log/02_plan.md` §13–§14, аудит `05_audit_2027-01-01.md`; существующие 93 теста не регрессируют.
+
 ## 1. Стратегия тестирования
 
 Уровни:

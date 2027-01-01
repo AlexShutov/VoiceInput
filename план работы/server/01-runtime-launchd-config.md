@@ -1,5 +1,7 @@
 # Сервер 01 — Рантайм, установка, LaunchAgent, конфиг, модели, логи
 
+> **Редакция 2027-01-01 (Voice Lock):** в **B1** добавить секции конфига `[biometric]` (модель/пороги/окна/диагностика), `[biometric.enrollment]`, `[biometric.confirm]`, `[button]` (`ptt_threshold_ms=600`, `button_talk_on_usb=true`), `[archive]` (`mode="auto"`, `archive_puck_id`, `min_free_bytes`, `backfill_on_enable`, `delete_local_after_puck_ack`, `pushback_include_ref`, пауза во время промпта, polling) и модель `$DATA/models/biometric/campplus_voxceleb_v1.onnx` + manifest; см. `Biometric log/02_plan.md` §12, аудит `05_audit_2027-01-01.md`.
+
 ## 1. Артефакт и установка
 
 - Бинарник: `voice-input-server` (release, `aarch64-apple-darwin`), ставится в `~/Library/Application Support/VoiceInputServer/bin/voice-input-server` (или `/usr/local/bin/voice-input-server`; выбираем путь в Application Support, чтобы всё было в одном каталоге и не требовался root).

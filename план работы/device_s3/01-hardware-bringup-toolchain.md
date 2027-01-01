@@ -5,16 +5,16 @@
 
 > **Новый вариант платы (2027-01-01):** заказана вторая шайба **ESP32-S3-Touch-AMOLED-1.75C** (AMOLED 466×466 CO5300, CST9217, AXP2101, QMI8658C, 32 МБ Flash, **без TF-слота**) — это другая ревизия, не просто замена экрана. При работе с ней использовать отдельный PINMAP `../../firmware/docs/PINMAP_AMOLED-1.75C.md`, даташиты в `../../datasheets/` и исследование `../../hardware/ESP32-S3-Touch-AMOLED-1.75C/README.md` (питание/анимации/отличия BSP, IDF для примеров Waveshare — 5.5.5/6.0.2, LVGL 9.5 + adapter 0.8.0). Пункты ниже (pinmap/BSP LCD-1.85B, GPIO тач4/IMU8, PWM-подсветка, TF) относятся к первой плате; для AMOLED нужны ветки драйверов CO5300/CST9217/AXP2101 и проверка P0.
 
-## 1. Установка среды (Espressif IDE / VS Code расширение + ESP-IDF 5.5.4)
+## 1. Установка среды (Espressif IDE / VS Code расширение + ESP-IDF; предложено общий 5.5.5)
 
 Пользователь будет писать код шайбы в этой же среде Kilo; среду нужно поставить один раз на MacBook.
 
 **Вариант A (рекомендуется): VS Code + расширение «Espressif IDF»**
 1. Установить VS Code (если нет) и расширение `espressif.esp-idf-extension` из Marketplace.
-2. В расширении: `ESP-IDF: Configure ESP-IDF Extension` → режим Express/Advanced → выбрать версию **v5.5.4** (по README Waveshare для этой платы; не ставить v6.x без проверки совместимости BSP), каталог установки `~/esp/esp-idf` и инструменты `~/.espressif`.
+2. В расширении: `ESP-IDF: Configure ESP-IDF Extension` → режим Express/Advanced → выбрать версию **v5.5.5** (предложено как общая для LCD-1.85B и AMOLED-1.75C; проверить сборку legacy LCD BSP в P0 — примеры LCD исторически на v5.5.4, AMOLED на v5.5.5/6.0.2; не ставить v6.x без проверки совместимости BSP; fallback — раздельные toolchain по flavor), каталог установки `~/esp/esp-idf` и инструменты `~/.espressif`.
 3. Убедиться, что установлены Python 3.10–3.12 (через расширение — свой venv), компилятор xtensa-esp32s3, OpenOCD, CMake/Ninja поставляются инструментами IDF.
-4. Проверка CLI: `source ~/esp/esp-idf/export.sh && idf.py --version` → `ESP-IDF v5.5.4`.
-**Вариант B**: отдельный Espressif-IDE (Eclipse-based) с тем же IDF v5.5.4, если удобнее GUI; CLI остаётся тем же `idf.py`.
+4. Проверка CLI: `source ~/esp/esp-idf/export.sh && idf.py --version` → выбранная версия (`ESP-IDF v5.5.5` предлагается по умолчанию; либо v5.5.4 для LCD при fallback).
+**Вариант B**: отдельный Espressif-IDE (Eclipse-based) с тем же IDF, если удобнее GUI; CLI остаётся тем же `idf.py`.
 
 Драйверы/порт:
 - Плата подключается USB-C; определить последовательный порт: `ls /dev/cu.usbmodem* /dev/cu.usbserial*`. Если плата использует USB-UART мост (проверить по схеме: CH343/CP2102 или нативный USB-Serial-JTAG ESP32-S3) — под macOS драйвер может потребоваться (для нативного USB-Serial-JTAG драйвер не нужен). Проверить `esptool.py --port <port> chip_id` (должен определить ESP32-S3 с 8 МБ PSRAM/16 МБ flash).

@@ -38,7 +38,7 @@ Puck reports an object (in `hello` capabilities, in every status change, and in 
 ```
 
 Rules:
-- `supported=true` iff **all**: board has TF slot (`hardware`), card inserted, mounted as writable FAT32, write-probe succeeds (create+fsync+rename temp), and `free_bytes ≥ archive.min_free_bytes` (default 256 MiB or 5% — configurable; "не заполнена полностью").
+- `supported=true` iff **all**: board has TF slot (`hardware`), card inserted, mounted as writable FAT32, write-probe succeeds (create+fsync+rename temp), and `free_bytes ≥` effective threshold (proposed default `max(archive.min_free_bytes=256 MiB, 5% of total_bytes)` — configurable; confirm; "не заполнена полностью").
 - `supported=false` in all other cases: AMOLED (`hardware=false`, `reason:"no_slot"`), no card (`no_card`), mount/format fail, read-only, full (`card_full`).
 - `enabled` is a user preference persisted on the puck (NVS) and only meaningful when `hardware && supported`; it can stay `true` while card is temporarily absent so storage resumes automatically when a valid card returns (no repeat dialog).
 - AMOLED: capability always `{hardware:false, supported:false, enabled:false, reason:"no_slot"}`; settings row visible but disabled: «Недоступно в этой версии шайбы (нет слота карты)».
@@ -94,7 +94,7 @@ device_s3/firmware/
     flavors/
       lcd_1_85b/
         pins.h                    # old PINMAP (ST77916 QSPI, CST816S, QMI8658A, BQ27220/ETA6098, PCF85063, TF SDMMC)
-        display/LcdSt77916Display.# IDisplay impl (BL_PWM GPIO6 LEDC, ST77916, 16-line buffers, wake)
+        display/LcdSt77916Display.cpp  # IDisplay impl (BL_PWM GPIO6 LEDC, ST77916, 16-line buffers, wake)
         touch/TouchCst816s.cpp    # ITouch impl (GPIO4/1)
         power/PowerBq27220.cpp    # IPowerMonitor impl (USB hysteresis via current sign, battery %)
         imu/ImuQmi8658a.cpp
@@ -102,7 +102,7 @@ device_s3/firmware/
         bsp/                      # wrapper over legacy Waveshare BSP/SPIFFS samples
       amoled_1_75c/
         pins.h                    # new PINMAP_AMOLED-1.75C
-        display/AmoledCo5300Display.# IDisplay impl (CO5300 QSPI, brightness 0x51, even-area, 50-line PSRAM buffers, SLPIN/DSTBON, dark theme/brightness profile)
+        display/AmoledCo5300Display.cpp  # IDisplay impl (CO5300 QSPI, brightness 0x51, even-area, 50-line PSRAM buffers, SLPIN/DSTBON, dark theme/brightness profile)
         touch/TouchCst9217.cpp    # ITouch impl (INT GPIO11/RST GPIO2, mirror flags)
         power/PowerAxp2101.cpp     # IPowerMonitor impl (STATUS1 external power, percent 0xA4, VBAT/VBUS/VSYS ADC, ALDO1 MIC enable, charge config)
         imu/ImuQmi8658c.cpp       # INT1 GPIO21
@@ -118,16 +118,16 @@ device_s3/firmware/
 
 ## 5. Full conflict / inaccuracy audit for adding the new puck variant
 
-Statuses: **FIXED** = updated in this revision (consolidated `02_plan.md`/`README.md`/knowledge/plan notes); **OPEN** = must be updated in B1/implementation or needs user confirmation.
+Statuses: **FIXED** = updated in this revision or the 2027-01-01 session-2 audit (`05_audit_2027-01-01.md`), including consolidated `02_plan.md`/`README.md`/`03`/knowledge/plan notes; **OPEN** = must be updated in B1/implementation or needs user confirmation.
 
 | # | Location | Conflict / inaccuracy | Resolution |
 |---|---|---|---|
 | 1 | `Biometric log/02_plan.md` (revised) §1–§17, B-D10/B-D12/B-D13/B-D22/B-D23/B-D19/20, §5.6, §9, tests/milestones B9 | Assumed TF archive is always the single source of truth for all pucks; `pushback_backfill_days=0`; local Mac audio always deleted; global unenroll; advisory default; transfer Mac→puck; keyportability depended on hub registry (`template_mismatch`) | **FIXED** in new consolidated `Biometric log/02_plan.md`: dual strategy `mac_local` default / `puck_card` optional, capability field, conditional push-back/backfill/ref/delete/clear; no transfer; per-device delete; enforcing immediately after binding; puck key self-contained accepted by any hub. |
 | 2 | `Biometric log/README.md` (old) Q12 key transfer, Q5/Q6 TF archive, Q7 authoritative policy, R1 defaults | Transfer, advisory, global unenroll, unconditional TF archive | **FIXED** by rewritten README. |
-| 3 | `Biometric log/03_settings_ui_analysis.md` | Voice Lock pane has transfer buttons/global unenroll/advisory strings; Archive pane assumes puck TF only; no dual storage status/dialog/AMOLED unavailable row | **FIXED via revision note** (see §6 UI changes; full UI file updated in B1/U1). |
-| 4 | `Biometric log/01_research_report.md` | Older research statements: threshold in template, request key read, LittleFS key, transfer §13, advisory/TF-for-all assumptions | **OPEN** (revision note added). Still superseded by `02_plan.md`/§04; sync in B1/docs pass. |
-| 5 | `Biometric log/glm_review/final/02_plan.md` & `final/{README,03...}.md` | Reviewed baseline before later decisions (advisory, transfer, global unenroll, TF all prompts) | **OPEN/historical** (kept as review artifact; canonical files updated; note added). |
-| 6 | `Biometric log/glm_review/user_decisions_2027-01-01.md` | Earlier Q5/Q6 decisions say all prompts on TF + backfill existing + delete local copies + local clear — unconditional | **OPEN/historical**: superseded/conditional for `puck_card` mode only; add note when integrating (this file refers to new 04). |
+| 3 | `Biometric log/03_settings_ui_analysis.md` | Voice Lock pane has transfer buttons/global unenroll/advisory strings; Archive pane assumes puck TF only; no dual storage status/dialog/AMOLED unavailable row | **FIXED** via revision note + inline edits in §4–§7 (transfer/global unenroll/advisory removed; archive §9 dual storage; U1 implementation later). |
+| 4 | `Biometric log/01_research_report.md` | Older research statements: threshold in template, request key read, LittleFS key, transfer §13, advisory/TF-for-all assumptions | **FIXED** (revision note expanded + obsolete sections marked: NVS key, push-after-hello key flow, dual storage conditional, USB button priority, §13 obsolete, B7). |
+| 5 | `Biometric log/glm_review/final/02_plan.md` & `final/{README,03...}.md` (old round 1) | Reviewed baseline before later decisions (advisory, transfer, global unenroll, TF all prompts) | **HISTORICAL** (old `final/` moved to `glm_review/archive_pass1_3/final/`; `final/` reserved for round-2 review output; canonical files updated). |
+| 6 | `Biometric log/glm_review/user_decisions_2027-01-01.md` | Earlier Q5/Q6 decisions say all prompts on TF + backfill existing + delete local copies + local clear — unconditional | **FIXED** (revision note added: Q6 superseded by dual strategy in `04`; applies conditionally only in `puck_card` mode). |
 | 7 | `знания/шайба.md` | Single LCD-1.85B hardware; TF archive unconditional; key as LittleFS `/biometric/owner.vp` (final uses NVS blob); old pins/wake; no AMOLED variant initially (variant bullet added, but archive/key bullets stale) | **FIXED** (updated archive/key/flavor bullets + links to 04/PINMAP_AMOLED). |
 | 8 | `знания/обзор_проекта.md` | Voice Lock summary bullets: LittleFS key, TF all prompts/backfill, Q12 transfer, advisory, B9; old D18 | **FIXED** (consolidated decisions, dual strategy, no transfer, per-device delete, AMOLED variant/flavors). |
 | 9 | `знания/сервер.md` | Says server owns archive; no explicit strategy/mode/capability; old global unenroll/transfer references in knowledge elsewhere; button old rule (partially already fixed) | **FIXED** revision note + strategy; verify B1 for API docs. |
@@ -142,8 +142,8 @@ Statuses: **FIXED** = updated in this revision (consolidated `02_plan.md`/`READM
 | 18 | `план работы/device_s3/08-contracts-tests-milestones.md` | Board-specific state machine/BSP references; one board build; tests one flavor; button hold old rule already fixed; no archive strategy interface/no-TF variant | **OPEN** (revision note): common interfaces + two flavor test matrix; host tests for both storage strategies. |
 | 19 | `план работы/device_s3/{06-ble,07-ambient}.md` | Generic mostly; touch/IMU pins referenced indirectly; variant ID absent | **OPEN low**: ensure per-flavor pins/capability in BLE/WoM tests. |
 | 20 | `план работы/server/05-archive-db-hermes.md`, `PLAN.md`, `03-audio-pipeline-commands.md` | Mac archive is canonical (still correct default) but no dual mode/policy/capability/switch/fallback/local clear vs puck clear; references to TF single source elsewhere | **OPEN** (revision note added): add `ArchiveStorageStrategy`/policy tracker, `/api/v1/status.archive`, endpoints, tests. |
-| 21 | `план работы/mac-client/01-app-ui-dock-tray.md`, `PLAN.md` | Archive UI assumed only Mac local upload; no storage mode status/dialog/card capability/AMOLED unavailable; Dock click clause already fixed | **OPEN** (revision note): Archive pane storage status + enable dialog + notification; Voice Lock pane per-device delete (no transfer/global unenroll). |
-| 22 | `план работы/protocol/03-ws-messages.md`, `04-http-api.md`, `05-errors-conventions.md` | `hello` capabilities lack `archive_storage`; no `archive.storage.status/set`; keys/DB/API assume TF-only archive; button gesture done; global unenroll endpoints not added yet; new reasons codes needed (`no_slot`,`no_card`, `card_full`,...); `archive_storage` added B1 | **OPEN**: B1 contract updates + golden fixtures. |
+| 21 | `план работы/mac-client/01-app-ui-dock-tray.md`, `PLAN.md` | Archive UI assumed only Mac local upload; no storage mode status/dialog/card capability/AMOLED unavailable; Dock click clause already fixed | **FIXED** revision notes + stale transfer/Dock-focus clauses corrected (audit `05`); archive pane storage UI/per-device delete contract remains B5 implementation. |
+| 22 | `план работы/protocol/03-ws-messages.md`, `04-http-api.md`, `05-errors-conventions.md` | `hello` capabilities lack `archive_storage`; no `archive.storage.status/set`; keys/DB/API assume TF-only archive; button gesture done; global unenroll endpoints not added yet; new reasons codes needed (`no_slot`,`no_card`, `card_full`,...); `archive_storage` added B1 | **OPEN (B1):** revision notes added in protocol plans (audit `05`); contract updates + golden fixtures happen in B1. |
 | 23 | `план работы/windows-client/*` | No conflict for archive default (Mac hub default storage); future Windows mic prompts go to Mac unless puck_card mode active (all sources queued) | **OPEN low**: note in B1. |
 | 24 | `план работы/ОТЧЁТ_ГЛМ5_*, ПЛАН_ВСЕЙ_СИСТЕМЫ_ДЛЯ_ГЛМ5.md`, «уточнение плана» | Historical planning docs mention LCD-only board, TF-only archive, old button rule, single board repo | **OPEN/historical**: treat as archive; new `02_plan.md`/04 are source of truth. |
 
@@ -151,9 +151,9 @@ Additional non-document conflicts to resolve in implementation:
 - Current `voice-input-server` HTTP roles: `/api/v1/prompts/{id}/audio` is Client|Hermes — puck needs new `/api/v1/puck/deliveries/{id}/audio` (already in plan B-D26) only when `puck_card` mode; default `mac_local` has no puck audio endpoint needs.
 - Current protocol crate has no `archive_storage`, `archive.storage.status/set`, `biometric.lock/key` etc.; B1 must add versioned optional fields with fixtures; old hub unknown message behavior `unknown_type/bad_message`.
 - Existing macOS client stores archive locally via `archive_ring`/archive upload; that is the correct **mac_local** default; adding `puck_card` mode requires server-side policy and UI only (client upload continues; server routes/deletes). Keep upload original 48k/16k behavior intact.
-- Existing Mac knowledge says Dock click target-only; code now opens window; docs updated.
+- Dock click: code now selects this Mac and shows settings window (no focus restore); committed in `9036c3d`; docs/plans/knowledge aligned (audit `05`).
 - Firmware currently absent (`device_s3/firmware` only docs); flavor layout must be created before P0; BSP libraries differ: LCD legacy Waveshare BSP vs AMOLED esp_board_manager (`esp_lcd_co5300`, `esp_lcd_touch_cst9217`, `waveshare/qmi8658`), IDF version compatibility must be checked.
-- `знания/шайба.md` and plans refer to `LittleFS /biometric/owner.vp`; consolidated plan uses NVS blob `biometric.key` (from GLM review); align in docs/B1.
+- `знания/шайба.md` and plans previously referred to `LittleFS /biometric/owner.vp`; consolidated plan uses NVS blob `biometric.key` (aligned in knowledge and `01` research note; remaining protocol/device plan clauses update in B1).
 - New AMOLED screenshot/UI: same LVGL UI can be shared; dark theme/higher brightness limit/temperature/burn-in considerations per flavor; no functional UI difference for Voice Lock except archive settings row unavailable.
 - Boot/sleep timing: AMOLED panel init has 600+600 ms vendor delays + SLPOUT 120 ms; audio starts at button press independently; first frame may lag; test and optimize in B7.
 - Battery/fuel gauge difference changes battery threshold logic (`≤20% warning, ≤3% no write`) — old BQ27220 current percentages vs AXP2101 0xA4; verify accuracy in P0 and per-flavor policy.
@@ -172,6 +172,6 @@ Additional non-document conflicts to resolve in implementation:
 2. In `puck_card` mode: delete Mac audio after ack (`delete_local_after_puck_ack=true`, earlier decision) vs keep Mac as backup; proposed **true**.
 3. Default `archive_storage.enabled` on LCD puck: **false** until user enables/dialog (proposed); settings toggle on puck.
 4. Multi-puck archive owner: proposed `archive_puck_id` = device where enabled; if two attempt, explicit UI confirmation.
-5. `min_free_bytes` threshold: proposed 256 MiB/5% configurable.
+5. `min_free_bytes` threshold: proposed effective threshold `max(256 MiB, 5% of total_bytes)` configurable (confirm).
 6. IDF version for both flavors: prefer common 5.5.5; fallback separate toolchains if LCD BSP incompatible.
 7. Card insertion dialog location: Mac UI dialog + puck screen prompt? Proposed Mac UI dialog first (puck settings shows row), add puck screen prompt later.
