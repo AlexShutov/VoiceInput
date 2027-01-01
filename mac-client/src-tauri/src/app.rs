@@ -87,6 +87,29 @@ struct PendingStop {
 struct LivePreviewState {
     prompt_id: Option<String>,
     inserted: String,
+    submitted: bool,
+}
+
+impl LivePreviewState {
+    fn is_submitted_for(&self, prompt_id: &str) -> bool {
+        self.prompt_id.as_deref() == Some(prompt_id) && self.submitted
+    }
+
+    fn mark_submitted(&mut self) -> Option<String> {
+        if self.submitted || self.inserted.is_empty() {
+            return None;
+        }
+        let prompt_id = self.prompt_id.clone();
+        self.submitted = true;
+        self.inserted.clear();
+        prompt_id
+    }
+
+    fn reset(&mut self) {
+        self.prompt_id = None;
+        self.inserted.clear();
+        self.submitted = false;
+    }
 }
 
 #[derive(Debug, Default)]
@@ -162,8 +185,7 @@ fn prompt_focus(state: &Arc<AppState>, prompt_id: &str) -> Option<FocusSnapshot>
 fn clear_live_state_only(state: &Arc<AppState>, prompt_id: &str) {
     let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
     if g.prompt_id.as_deref() == Some(prompt_id) {
-        g.inserted.clear();
-        g.prompt_id = None;
+        g.reset();
     }
 }
 
@@ -645,6 +667,17 @@ impl AppState {
                 via_hold,
             } => self.hotkey_stop(press_id, hold_ms, via_hold),
             HotkeyEvent::Cancel => self.hotkey_cancel(),
+            HotkeyEvent::Submit => self.handle_submit_key(),
+        }
+    }
+
+    fn handle_submit_key(&self) {
+        let mut g = self.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prompt_id) = g.mark_submitted() {
+            logger::info(
+                "preview.submitted",
+                format!("prompt_id={prompt_id}; финальный текст не будет вставлен повторно"),
+            );
         }
     }
 
@@ -1443,11 +1476,19 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     }
     let expected_focus_pid = expected_focus.as_ref().map(|f| f.pid);
     let _guard = state.inject_lock.lock().await;
+    let already_submitted = {
+        let g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+        g.is_submitted_for(&payload.prompt_id)
+    };
+    if already_submitted {
+        return;
+    }
     let (delete_chars, insert_text, append_mode) = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.prompt_id.as_deref() != Some(payload.prompt_id.as_str()) {
             let old = std::mem::take(&mut g.inserted);
             g.prompt_id = Some(payload.prompt_id.clone());
+            g.submitted = false;
             if old.is_empty() {
                 (0, target.clone(), false)
             } else {
@@ -1517,8 +1558,7 @@ async fn clear_live_preview(state: &Arc<AppState>, prompt_id: &str) {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.prompt_id.as_deref() == Some(prompt_id) {
             let n = g.inserted.chars().count();
-            g.inserted.clear();
-            g.prompt_id = None;
+            g.reset();
             n
         } else {
             0
@@ -1553,6 +1593,43 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
         state
             .ws
             .send(voiceinput_protocol::msg::ClientToServer::TextAck(ack));
+        return;
+    }
+    let preview_submitted = {
+        let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_submitted_for(&payload.prompt_id) {
+            g.reset();
+            true
+        } else {
+            false
+        }
+    };
+    if preview_submitted {
+        logger::info(
+            "text.delivered",
+            format!(
+                "prompt_id={} method=preview_submitted (Enter до финала)",
+                payload.prompt_id
+            ),
+        );
+        let ack = TextAckPayload {
+            prompt_id: payload.prompt_id.clone(),
+            ok: true,
+            method: Some(InjectMethod::UnicodeTyping.as_str().to_string()),
+            duplicate: Some(false),
+            error: None,
+        };
+        state
+            .ws
+            .send(voiceinput_protocol::msg::ClientToServer::TextAck(ack));
+        state.mutate_ui(|ui| {
+            ui.last_text = Some(LastTextUi {
+                prompt_id: payload.prompt_id.clone(),
+                text: payload.text.clone(),
+                delivery: "delivered".to_string(),
+                error: None,
+            });
+        });
         return;
     }
     if !payload.inject {
@@ -1610,8 +1687,7 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         if g.prompt_id.as_deref() == Some(payload.prompt_id.as_str()) {
             let n = g.inserted.chars().count();
-            g.inserted.clear();
-            g.prompt_id = None;
+            g.reset();
             n
         } else {
             0
@@ -2000,6 +2076,26 @@ mod focus_tests {
         };
         assert!(snap.matches(&app(111, Some("com.apple.TextEdit"))));
         assert!(snap.matches(&app(111, None)));
+    }
+
+    #[test]
+    fn submitted_preview_suppresses_final_injection() {
+        let mut s = LivePreviewState {
+            prompt_id: Some("p1".into()),
+            inserted: "черновик".into(),
+            submitted: false,
+        };
+        assert_eq!(s.mark_submitted().as_deref(), Some("p1"));
+        assert!(s.inserted.is_empty());
+        assert!(s.is_submitted_for("p1"));
+        assert!(!s.is_submitted_for("p2"));
+        // повторное нажатие Enter не сбрасывает флаг
+        assert_eq!(s.mark_submitted(), None);
+        // новый промпт начинается с чистого состояния
+        s.reset();
+        s.prompt_id = Some("p2".into());
+        s.inserted = "y".into();
+        assert!(!s.is_submitted_for("p2"));
     }
 
     #[test]
