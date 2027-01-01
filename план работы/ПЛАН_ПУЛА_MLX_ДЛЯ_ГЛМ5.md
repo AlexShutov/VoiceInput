@@ -14,7 +14,7 @@
 - Сервер работает на MacBook Pro 14″ M1 Pro (16 ГБ RAM) под LaunchAgent `com.alex.voiceinput.server`; порт протокола 8720; ASR — локальный `mlx_audio.server` на `127.0.0.1:8731` под супервизором сервера, модель TinyASR (`TelegramMessenger/TinyASR`, пак `en-ru-uk`), язык голоса `ru`.
 - Live-текст переведён на постоянную `StreamingSession` TinyASR через `/v1/realtime` с языком `ru` и дельты по мере речи; старые периодические partial-передекодирования больше не используются live.
 - Пользовательский архив — `~/Documents/voice/input/<YYYY-MM-DD>/` (аудио + дневной `transcriptions.txt`), служебная БД/логи — в `~/Library/Application Support/VoiceInputServer/`.
-- Тесты (на 2027-01-01 после правок ГЛМ5): protocol 26 passed (17 unit + 6 proptest + 3 golden-фикстуры), server 79 passed (61 unit + 2 http_limits + 12 mock_flows + 3 real_mlx + 1 supervisor, 1 ignored bench), mac-client 90 passed; `cargo fmt --check` и `cargo clippy --all-targets -- -D warnings` зелёные во всех Rust-компонентах.
+- Тесты (на 2027-01-01 после правок ГЛМ5): protocol 26 passed (17 unit + 6 proptest + 3 golden-фикстуры), server 80 passed (61 unit + 2 http_limits + 13 mock_flows + 3 real_mlx + 1 supervisor, 1 ignored bench), mac-client 96 passed; `cargo fmt --check` и `cargo clippy --all-targets -- -D warnings` зелёные во всех Rust-компонентах.
 - Главная оставшаяся техническая идея — **пул из N процессов `mlx-audio.server`**: один процесс MLX сериализует инференс, и при одновременном непрерывном commands-потоке шайбы, финальном проходе и втором источнике возможны очереди. План пула — раздел 5+.
 
 ---
@@ -69,7 +69,7 @@
 - `engine/feed.rs`: bounded очередь аудио-кадров (при переполнении drop-oldest + перезапуск сессии), токио-воркер на поток открывает `open_stream` и шлёт кадры; при ошибке push/poll/open сессия закрывается и переоткрывается (retry 500 мс, новый `session_base` по позиции кадра). Это существующий механизм восстановления live-сессии — пул должен его сохранить.
 
 **Тесты сервера**
-- 47+ unit, `tests/mock_flows.rs` (10 сценариев), `tests/http_limits.rs` (rate limit/upload streaming с контролем RSS), `tests/real_mlx.rs` (финал/стриминг на фикстурах, e2e команд через сервер, bench), `tests/supervisor.rs` (adopt внешнего MLX, readiness, не убивает внешний сервер). Итого 79 passed (61 unit + 2 http_limits + 12 mock_flows + 3 real_mlx + 1 supervisor; 1 ignored bench) после правок ГЛМ5 2027-01-01.
+- 47+ unit, `tests/mock_flows.rs` (13 сценариев), `tests/http_limits.rs` (rate limit/upload streaming с контролем RSS), `tests/real_mlx.rs` (финал/стриминг на фикстурах, e2e команд через сервер, bench), `tests/supervisor.rs` (adopt внешнего MLX, readiness, не убивает внешний сервер). Итого 80 passed (61 unit + 2 http_limits + 13 mock_flows + 3 real_mlx + 1 supervisor; 1 ignored bench) на 2027-01-01.
 
 ### 2.3. macOS-клиент `mac-client/` (Tauri 2, Rust + TS)
 
@@ -205,7 +205,7 @@ Persistent `StreamingSession` устранила повторное декоди
 - Логи: переходы слотов (spawn/adopt/ready/error/restart), выбор слота для сессий/финалов (debug), suspect/circuit-open; без токенов; per-slot файлы/префикс.
 - `doctor --json`: проверка всех портов пула, PID, manifest, готовности каждого слота — часть этапа 1.
 - LaunchAgent не меняется: один серверный процесс управляет всеми слотами; внешние MLX-процессы на портах пула adopt по проверке команды процесса; документировать в RUNBOOK.
-- Устаревшие строки (исправлены 2027-01-01, кроме привязки тестов к 8731): `HANDOFF.md`/`server/AGENTS.md` синхронизированы (79 passed); `tests/real_mlx.rs` и `tests/supervisor.rs` всё ещё жёстко привязаны к 8731 — параметризовать порты для тестов пула.
+- Устаревшие строки (исправлены 2027-01-01, кроме привязки тестов к 8731): `HANDOFF.md`/`server/AGENTS.md` синхронизированы (80 passed); `tests/real_mlx.rs` и `tests/supervisor.rs` всё ещё жёстко привязаны к 8731 — параметризовать порты для тестов пула.
 
 ### 5.7. Тестирование и приёмка
 

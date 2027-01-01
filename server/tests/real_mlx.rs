@@ -266,6 +266,14 @@ async fn real_mlx_end_to_end_commands_via_server() {
     let events = ws
         .collect_until(25_000, |e| e.typ == "recording.finalized")
         .await;
+    let started_count = events
+        .iter()
+        .filter(|e| e.typ == "recording.started")
+        .count();
+    assert_eq!(
+        started_count, 1,
+        "only one prompt must start before finalize"
+    );
     let finalized = events
         .iter()
         .find(|e| e.typ == "recording.finalized")
@@ -302,6 +310,20 @@ async fn real_mlx_end_to_end_commands_via_server() {
     .await;
     let text_env = ws.wait_type("text", 3000).await.expect("text delivered");
     assert_eq!(text_env.payload["prompt_id"], json!(prompt_id));
+    // Cumulative realtime partial snapshots still contain the old start/stop phrases:
+    // extra silence must not restart a prompt from those stale words.
+    for _ in 0..45 {
+        let h = generator.next_header();
+        ws.send_frame(&h, &vec![0i16; 320]).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after = ws
+        .collect_until(1200, |e| e.typ == "recording.started")
+        .await;
+    assert!(
+        !after.iter().any(|e| e.typ == "recording.started"),
+        "cumulative partial snapshots restarted a prompt: {after:?}"
+    );
     let (st, detail) = http_get(
         &server.base,
         &format!("/api/v1/prompts/{prompt_id}"),
