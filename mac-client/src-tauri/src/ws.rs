@@ -31,6 +31,7 @@ pub enum WsCommand {
         details: Value,
     },
     Binary(Vec<u8>),
+    Reconnect,
     Shutdown,
 }
 
@@ -69,8 +70,36 @@ impl WsClientHandle {
             .is_ok()
     }
 
+    pub fn reconnect(&self) {
+        let _ = self.tx.send(WsCommand::Reconnect);
+    }
+
     pub fn shutdown(&self) {
         let _ = self.tx.send(WsCommand::Shutdown);
+    }
+}
+
+enum BackoffOutcome {
+    Elapsed,
+    Reconnect,
+    Shutdown,
+}
+
+async fn wait_backoff(
+    cmd_rx: &mut UnboundedReceiver<WsCommand>,
+    delay: Duration,
+) -> BackoffOutcome {
+    let sleep = tokio::time::sleep(delay);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            _ = &mut sleep => return BackoffOutcome::Elapsed,
+            cmd = cmd_rx.recv() => match cmd {
+                None | Some(WsCommand::Shutdown) => return BackoffOutcome::Shutdown,
+                Some(WsCommand::Reconnect) => return BackoffOutcome::Reconnect,
+                Some(_) => {}
+            }
+        }
     }
 }
 
@@ -142,8 +171,11 @@ pub async fn ws_task(state: Arc<AppState>, mut cmd_rx: UnboundedReceiver<WsComma
                         error: Some(format!("некорректный URL: {err}")),
                     });
                 });
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                attempt = attempt.saturating_add(1);
+                match wait_backoff(&mut cmd_rx, Duration::from_secs(2)).await {
+                    BackoffOutcome::Shutdown => return,
+                    BackoffOutcome::Reconnect => attempt = 0,
+                    BackoffOutcome::Elapsed => attempt = attempt.saturating_add(1),
+                }
                 continue;
             }
         };
@@ -168,7 +200,11 @@ pub async fn ws_task(state: Arc<AppState>, mut cmd_rx: UnboundedReceiver<WsComma
                 let delay = backoff_ms(attempt);
                 attempt = attempt.saturating_add(1);
                 state.mutate_ui(|ui| ui.set_connection(ConnectionState::Reconnecting { attempt }));
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+                match wait_backoff(&mut cmd_rx, Duration::from_millis(delay)).await {
+                    BackoffOutcome::Shutdown => return,
+                    BackoffOutcome::Reconnect => attempt = 0,
+                    BackoffOutcome::Elapsed => {}
+                }
                 continue;
             }
             Err(_) => {
@@ -183,7 +219,11 @@ pub async fn ws_task(state: Arc<AppState>, mut cmd_rx: UnboundedReceiver<WsComma
                 });
                 let delay = backoff_ms(attempt);
                 attempt = attempt.saturating_add(1);
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+                match wait_backoff(&mut cmd_rx, Duration::from_millis(delay)).await {
+                    BackoffOutcome::Shutdown => return,
+                    BackoffOutcome::Reconnect => attempt = 0,
+                    BackoffOutcome::Elapsed => {}
+                }
                 continue;
             }
         };
@@ -233,11 +273,16 @@ pub async fn ws_task(state: Arc<AppState>, mut cmd_rx: UnboundedReceiver<WsComma
             });
             let delay = backoff_ms(attempt);
             attempt = attempt.saturating_add(1);
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+            match wait_backoff(&mut cmd_rx, Duration::from_millis(delay)).await {
+                BackoffOutcome::Shutdown => return,
+                BackoffOutcome::Reconnect => attempt = 0,
+                BackoffOutcome::Elapsed => {}
+            }
             continue;
         }
         let mut pong_deadline: Option<Instant> = None;
         let mut hello_ok = false;
+        let mut reconnect_now = false;
 
         'conn: loop {
             tokio::select! {
@@ -311,6 +356,11 @@ pub async fn ws_task(state: Arc<AppState>, mut cmd_rx: UnboundedReceiver<WsComma
                             let _ = write.send(Message::Close(None)).await;
                             state.mutate_ui(|ui| ui.set_connection(ConnectionState::Disconnected { error: None }));
                             return;
+                        }
+                        Some(WsCommand::Reconnect) => {
+                            logger::info("ws.reconnect", "принудительное переподключение");
+                            reconnect_now = true;
+                            break 'conn;
                         }
                         Some(WsCommand::Message { msg, request_id }) => {
                             match encode_client_to_server(&msg, request_id, Some(now_ms())) {
@@ -389,10 +439,18 @@ pub async fn ws_task(state: Arc<AppState>, mut cmd_rx: UnboundedReceiver<WsComma
         }
 
         state.on_ws_disconnected();
+        if reconnect_now {
+            attempt = 0;
+            continue;
+        }
         let delay = backoff_ms(attempt);
         attempt = attempt.saturating_add(1);
         state.mutate_ui(|ui| ui.set_connection(ConnectionState::Reconnecting { attempt }));
-        tokio::time::sleep(Duration::from_millis(delay)).await;
+        match wait_backoff(&mut cmd_rx, Duration::from_millis(delay)).await {
+            BackoffOutcome::Shutdown => return,
+            BackoffOutcome::Reconnect => attempt = 0,
+            BackoffOutcome::Elapsed => {}
+        }
     }
 }
 

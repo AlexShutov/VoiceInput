@@ -472,6 +472,8 @@ impl LogicWorker {
 pub struct MacHotkeyService {
     runtime: Option<Runtime>,
     capture_tx: Option<UnboundedSender<HotkeyCaptured>>,
+    event_tx: Option<UnboundedSender<HotkeyEvent>>,
+    last_input: Option<Arc<AtomicU8>>,
     base_config: HotkeyRuntimeConfig,
 }
 
@@ -481,6 +483,7 @@ struct Runtime {
     logic_cmd_tx: mpsc::Sender<LogicCommand>,
     logic_handle: Option<JoinHandle<()>>,
     tap_handle: Option<JoinHandle<()>>,
+    tap_ptr: usize,
 }
 
 impl Drop for Runtime {
@@ -506,6 +509,8 @@ impl MacHotkeyService {
         Self {
             runtime: None,
             capture_tx: None,
+            event_tx: None,
+            last_input: None,
             base_config: cfg,
         }
     }
@@ -538,6 +543,8 @@ impl MacHotkeyService {
         if self.runtime.is_some() {
             return Err(HotkeyError::AlreadyRunning);
         }
+        self.event_tx = Some(tx.clone());
+        self.last_input = Some(Arc::clone(&last_input));
         let (raw_tx, raw_rx) = mpsc::sync_channel::<RawTapEvent>(512);
         let context = Box::new(TapContext {
             sender: raw_tx,
@@ -594,6 +601,7 @@ impl MacHotkeyService {
             logic_cmd_tx,
             logic_handle: Some(logic_handle),
             tap_handle: Some(tap_handle),
+            tap_ptr: tap_addr,
         });
         logger::info("hotkey.started", "event tap активен");
         Ok(())
@@ -601,6 +609,28 @@ impl MacHotkeyService {
 
     pub fn stop_service(&mut self) {
         self.runtime = None;
+    }
+
+    pub fn recover_after_wake(&mut self) {
+        self.runtime = None;
+        let (Some(tx), Some(last_input)) = (self.event_tx.clone(), self.last_input.clone()) else {
+            return;
+        };
+        match self.start_with_capture(tx, last_input) {
+            Ok(()) => logger::info("hotkey.restarted", "event tap пересоздан после сна"),
+            Err(err) => logger::warn("hotkey.restart_failed", err.to_string()),
+        }
+    }
+
+    pub fn reassert_event_tap(&self) -> bool {
+        let Some(runtime) = &self.runtime else {
+            return false;
+        };
+        if runtime.tap_ptr == 0 {
+            return false;
+        }
+        platform_mac::enable_event_tap(runtime.tap_ptr as platform_mac::CFMachPortRef, true);
+        true
     }
 }
 
@@ -674,11 +704,8 @@ fn logic_loop(
             }
             Err(RecvTimeoutError::Timeout) => worker.tick(),
             Err(RecvTimeoutError::Disconnected) => {
-                // event tap завершился; проверяем команды ещё раз и выходим при Stop/канале
+                // event tap завершился; команды проверяются на следующей итерации цикла
                 std::thread::sleep(Duration::from_millis(20));
-                if cmd_rx.try_recv().is_err() {
-                    // без tap сервис не работает; поток завершаем
-                }
             }
         }
     }

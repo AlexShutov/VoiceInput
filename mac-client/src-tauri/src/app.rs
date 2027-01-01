@@ -164,6 +164,29 @@ impl CaptureRuntime {
     }
 }
 
+fn describe_focus(snapshot: Option<&FocusSnapshot>) -> String {
+    match snapshot {
+        Some(f) => format!(
+            "pid={} bundle={}",
+            f.pid,
+            f.bundle_id.as_deref().unwrap_or("-")
+        ),
+        None => "none".to_string(),
+    }
+}
+
+fn describe_frontmost(app: Option<&platform_mac::FrontmostApp>) -> String {
+    match app {
+        Some(a) => format!(
+            "pid={} bundle={} name={}",
+            a.pid,
+            a.bundle_id.as_deref().unwrap_or("-"),
+            a.name.as_deref().unwrap_or("-")
+        ),
+        None => "none".to_string(),
+    }
+}
+
 fn focus_matches_current(expected: Option<&FocusSnapshot>) -> bool {
     let Some(expected) = expected else {
         return true;
@@ -237,11 +260,15 @@ async fn cancel_for_focus_loss(state: &Arc<AppState>, prompt_id: &str) {
         }
     };
     state.mutate_ui(|ui| ui.capture = capture_ui);
+    let expected = prompt_focus(state, prompt_id);
+    let current = platform_mac::frontmost_app();
     logger::info(
         "focus.cancel",
         format!(
-            "prompt_id={prompt_id} stream_id={} hotkey={is_hotkey}",
-            stream_id.as_deref().unwrap_or("-")
+            "prompt_id={prompt_id} stream_id={} hotkey={is_hotkey} expected={} current={}",
+            stream_id.as_deref().unwrap_or("-"),
+            describe_focus(expected.as_ref()),
+            describe_frontmost(current.as_ref()),
         ),
     );
     state.emit_toast("Фокус сменился — диктовка отменена");
@@ -254,6 +281,7 @@ pub struct BackgroundReceivers {
     pub hotkey_events_rx: UnboundedReceiver<HotkeyEvent>,
     pub hotkey_capture_rx: UnboundedReceiver<HotkeyCaptured>,
     pub power_rx: UnboundedReceiver<PowerSource>,
+    pub system_power_rx: UnboundedReceiver<platform_mac::SystemPowerEvent>,
 }
 
 pub struct AppState {
@@ -303,6 +331,8 @@ impl AppState {
         let (hotkey_event_tx, hotkey_events_rx) = tokio::sync::mpsc::unbounded_channel();
         let (hotkey_capture_tx, hotkey_capture_rx) = tokio::sync::mpsc::unbounded_channel();
         let (power_tx, power_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (system_power_tx, system_power_rx) =
+            tokio::sync::mpsc::unbounded_channel::<platform_mac::SystemPowerEvent>();
 
         let mut hotkey_service = MacHotkeyService::new(HotkeyRuntimeConfig::from(&cfg.hotkey));
         hotkey_service.set_capture_sender(hotkey_capture_tx.clone());
@@ -315,11 +345,19 @@ impl AppState {
         uploader.cleanup_old_cache(Duration::from_secs(3600), 500 * 1024 * 1024);
 
         let activity = Arc::new(MacActivityMonitor::new());
+        let permissions = crate::permissions::PermissionStatus::current();
+        logger::info(
+            "permissions",
+            format!(
+                "mic={} ax={} im={}",
+                permissions.microphone, permissions.accessibility, permissions.input_monitoring
+            ),
+        );
         let ui = ClientUiState {
             language: cfg.language.preferred.clone(),
             voice_commands: cfg.language.voice_commands_on_builtin_mic,
             hotkey_label: Some(cfg.hotkey.label.clone()),
-            permissions: crate::permissions::PermissionStatus::current(),
+            permissions,
             ..ClientUiState::default()
         };
 
@@ -348,6 +386,7 @@ impl AppState {
 
         state.ensure_hotkey_started();
         spawn_power_watcher(power_tx);
+        platform_mac::spawn_system_power_monitor(system_power_tx);
 
         let receivers = BackgroundReceivers {
             ws_cmd_rx,
@@ -355,6 +394,7 @@ impl AppState {
             hotkey_events_rx,
             hotkey_capture_rx,
             power_rx,
+            system_power_rx,
         };
         (state, receivers)
     }
@@ -842,6 +882,31 @@ impl AppState {
         }
     }
 
+    pub fn on_system_will_sleep(&self) {
+        logger::info("power.sleep", "сон системы: закрываю микрофон");
+        self.capture.system_sleep();
+    }
+
+    pub fn recover_after_wake(&self) {
+        logger::info("power.wake", "пробуждение: сброс захвата, хоткея и WS");
+        {
+            let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            runtime.commands_stream = None;
+            runtime.hotkey_stream = None;
+            runtime.pending_stop = None;
+            runtime.active_prompt = None;
+            runtime.recording_started = None;
+            runtime.pending_focus = None;
+            runtime.focus_cancelled = None;
+        }
+        self.mutate_ui(|ui| ui.capture = CaptureUi::Off);
+        self.capture.system_wake();
+        if let Ok(mut svc) = self.hotkey.lock() {
+            svc.recover_after_wake();
+        }
+        self.ws.reconnect();
+    }
+
     pub fn on_ws_disconnected(&self) {
         self.connected.store(false, Ordering::Relaxed);
         let active = {
@@ -933,10 +998,60 @@ pub fn spawn_background_tasks(state: Arc<AppState>, mut rx: BackgroundReceivers)
             power_state.capture.power_change(power);
         }
     });
+    let sys_power_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        let mut last_wake: Option<Instant> = None;
+        while let Some(event) = rx.system_power_rx.recv().await {
+            handle_system_power_event(&sys_power_state, event, &mut last_wake);
+        }
+    });
     let house_state = Arc::clone(&state);
     tauri::async_runtime::spawn(async move {
         housekeeping_task(house_state).await;
     });
+}
+
+fn handle_system_power_event(
+    state: &Arc<AppState>,
+    event: platform_mac::SystemPowerEvent,
+    last_wake: &mut Option<Instant>,
+) {
+    match event {
+        platform_mac::SystemPowerEvent::WillSleep => {
+            *last_wake = None;
+            state.on_system_will_sleep();
+        }
+        platform_mac::SystemPowerEvent::SleepCancelled => {
+            logger::info("power.sleep_cancelled", "сон отменён системой");
+            *last_wake = Some(Instant::now());
+            state.recover_after_wake();
+        }
+        platform_mac::SystemPowerEvent::Wake => {
+            if last_wake
+                .map(|t| t.elapsed() < Duration::from_secs(3))
+                .unwrap_or(false)
+            {
+                logger::debug("power.wake_dup", "повторное событие пробуждения");
+                return;
+            }
+            *last_wake = Some(Instant::now());
+            state.recover_after_wake();
+        }
+        platform_mac::SystemPowerEvent::ScreenLocked => {
+            logger::info("screen.locked", "экран заблокирован");
+        }
+        platform_mac::SystemPowerEvent::ScreenUnlocked => {
+            let tap_ok = state
+                .hotkey
+                .lock()
+                .map(|svc| svc.reassert_event_tap())
+                .unwrap_or(false);
+            logger::info(
+                "screen.unlocked",
+                format!("экран разблокирован tap_ok={tap_ok}"),
+            );
+        }
+    }
 }
 
 fn handle_engine_event(state: &Arc<AppState>, event: EngineEvent) {
@@ -2085,8 +2200,15 @@ pub fn handle_reopen(app: &AppHandle) {
     let state = state.inner().clone();
     logger::info("dock.reopen", "клик по иконке в Dock");
     state.select_self();
-    // если окно настроек не открыто — не показываем его (клик = переключатель цели)
-    platform_mac::restore_previous_focus();
+    let cfg = state.config_snapshot();
+    if !cfg.ui.show_in_dock {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg(test)]
