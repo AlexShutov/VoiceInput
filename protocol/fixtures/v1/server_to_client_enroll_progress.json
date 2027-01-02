@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "enroll.progress",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "can_finish": true,
+    "current_word": 3,
+    "marked_words": [
+      0,
+      1,
+      2
+    ],
+    "read_words": 3,
+    "session_id": "0195c1c2-1111-7222-8333-444455556666",
+    "speech_ms": 15000
+  }
+}

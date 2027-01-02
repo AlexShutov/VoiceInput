@@ -91,7 +91,7 @@ impl CommandSession {
             CommandEvent::Cancel => Transition(State::idle()),
             CommandEvent::FinalizeStarted => {
                 *self.pending_stop.borrow_mut() = None;
-                Transition(State::finishing())
+                Transition(State::idle())
             }
             _ => Handled,
         }
@@ -133,7 +133,7 @@ impl CommandSession {
             }
             CommandEvent::FinalizeStarted => {
                 *self.pending_stop.borrow_mut() = None;
-                Transition(State::finishing())
+                Transition(State::idle())
             }
             _ => Handled,
         }

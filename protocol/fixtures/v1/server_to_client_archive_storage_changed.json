@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "archive.storage.changed",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "mode": "mac_local"
+  }
+}

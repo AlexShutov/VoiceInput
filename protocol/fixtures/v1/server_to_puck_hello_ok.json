@@ -11,18 +11,50 @@
     },
     "active_prompt_id": null,
     "allowed_languages": [
-      "ru"
+      "en"
     ],
+    "archive_storage": {
+      "card_id": "card-1",
+      "enabled": false,
+      "epoch": 1,
+      "free_bytes": 14000000000,
+      "has_slot": true,
+      "mode": "mac_local",
+      "supported": true,
+      "total_bytes": 16000000000
+    },
     "device_id": "puck-01",
+    "devices": [
+      {
+        "client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+        "last_seen_ms": 1767225600100,
+        "name": "MacBook Pro Alex",
+        "online": true,
+        "os": "macos",
+        "zone": "mac"
+      },
+      {
+        "client_id": "8d1b2f63-9f1d-4b62-ae77-1a5d2dac2b21",
+        "last_seen_ms": 1767225540100,
+        "name": "Office PC",
+        "online": false,
+        "os": "windows",
+        "zone": "win"
+      }
+    ],
     "heartbeat_interval_ms": 15000,
     "idle_timeout_ms": 60000,
-    "language": "ru",
+    "language": "en",
     "max_frame_bytes": 4096,
     "muted": false,
     "protocol_version": 1,
+    "revision": 7,
+    "selected_client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
     "server_caps": {
       "archive_flac": true,
+      "biometric": true,
       "fts_search": true,
+      "receiver_select": true,
       "stereo_mics": true
     },
     "server_time_ms": 1767225600100,

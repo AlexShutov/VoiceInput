@@ -493,6 +493,7 @@ pub fn select_self_message() -> ClientToServer {
     ClientToServer::SelectTarget(voiceinput_protocol::msg::SelectTargetPayload {
         mode: voiceinput_protocol::msg::SelectMode::SelfTarget,
         target_client_id: None,
+        source: Some("client_ui".into()),
     })
 }
 
@@ -500,6 +501,7 @@ pub fn select_auto_message() -> ClientToServer {
     ClientToServer::SelectTarget(voiceinput_protocol::msg::SelectTargetPayload {
         mode: voiceinput_protocol::msg::SelectMode::Auto,
         target_client_id: None,
+        source: Some("client_ui".into()),
     })
 }
 

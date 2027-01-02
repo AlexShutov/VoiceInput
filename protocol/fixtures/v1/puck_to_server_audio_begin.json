@@ -6,7 +6,7 @@
     "activation": "button",
     "channels": 2,
     "frame_ms": 20,
-    "language_hint": "ru",
+    "language_hint": null,
     "pre_roll_ms": 1000,
     "resume_of_stream_id": null,
     "sample_rate": 16000,

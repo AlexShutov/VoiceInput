@@ -1,5 +1,8 @@
 pub mod migrations {
     pub const INIT_001: &str = include_str!("migrations/001_init.sql");
+    pub const V002: &str = include_str!("migrations/002_voice_lock_and_selection.sql");
+    pub const MIGRATIONS: &[(u32, &str)] = &[(1, INIT_001), (2, V002)];
+    pub const LATEST_VERSION: u32 = 2;
 }
 
 use crate::util::{html_escape, now_ms};
@@ -241,23 +244,48 @@ impl Db {
     }
 
     pub fn migrate(&self) -> DbResult<()> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        tx.execute_batch(migrations::INIT_001)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT version FROM schema_migrations WHERE version = 1",
+        // Refuse databases created by a newer binary before touching anything.
+        let current: u32 = {
+            let conn = self.lock();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);",
+            )?;
+            let version: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
                 [],
                 |r| r.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            tx.execute(
-                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(1, ?1)",
-                params![now_ms() as i64],
             )?;
+            version.max(0) as u32
+        };
+        if current > migrations::LATEST_VERSION {
+            return Err(DbError::Data(format!(
+                "database schema version {current} is newer than supported {}",
+                migrations::LATEST_VERSION
+            )));
         }
-        tx.commit()?;
+        let is_file_db = self.inner.path.to_string_lossy() != ":memory:";
+        if current > 0 && current < migrations::LATEST_VERSION && is_file_db && self.inner.path.exists() {
+            let backup = self
+                .inner
+                .path
+                .with_extension(format!("bak.v{current}"));
+            if !backup.exists() {
+                let _ = std::fs::copy(&self.inner.path, &backup);
+            }
+        }
+        let mut conn = self.lock();
+        for &(version, sql) in migrations::MIGRATIONS {
+            if version <= current {
+                continue;
+            }
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO schema_migrations(version, applied_at_ms) VALUES(?1, ?2)",
+                params![version as i64, now_ms() as i64],
+            )?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -420,6 +448,51 @@ impl Db {
             params![id, error_code, ended_at_ms as i64, ended_at_ms as i64],
         )?;
         Self::bump_prompt_updated(&tx, id, ended_at_ms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Persist processing status and asset paths right after archive write (HUB-4/6).
+    pub fn mark_prompt_processing(
+        &self,
+        id: &str,
+        archive: Option<&ArchiveRecord>,
+        asr_audio_path: Option<&str>,
+        now: u64,
+    ) -> DbResult<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        if let Some(a) = archive {
+            tx.execute(
+                "UPDATE prompts SET status='processing', processing_started_at_ms=?2,
+                    archive_source=?3, archive_path=?4, archive_codec=?5, archive_sample_rate=?6,
+                    archive_channels=?7, archive_bits=?8, archive_duration_ms=?9,
+                    archive_size_bytes=?10, archive_sha256=?11, asr_audio_path=COALESCE(?12, asr_audio_path),
+                    updated_at_ms=?13 WHERE id=?1",
+                params![
+                    id,
+                    now as i64,
+                    a.source,
+                    a.path_rel,
+                    a.codec,
+                    a.sample_rate as i64,
+                    a.channels as i64,
+                    a.bits as i64,
+                    a.duration_ms as i64,
+                    a.size_bytes as i64,
+                    a.sha256,
+                    asr_audio_path,
+                    now as i64,
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE prompts SET status='processing', processing_started_at_ms=?2,
+                    asr_audio_path=COALESCE(?3, asr_audio_path), updated_at_ms=?4 WHERE id=?1",
+                params![id, now as i64, asr_audio_path, now as i64],
+            )?;
+        }
+        Self::bump_prompt_updated(&tx, id, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -877,6 +950,44 @@ impl Db {
         Ok(())
     }
 
+    pub fn puck_selected_client(&self, device_id: &str) -> DbResult<Option<String>> {
+        let conn = self.lock();
+        let v: Option<Option<String>> = conn
+            .query_row(
+                "SELECT selected_client_id FROM pucks WHERE device_id=?1",
+                params![device_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.flatten())
+    }
+
+    pub fn set_puck_selected(
+        &self,
+        device_id: &str,
+        selected_client_id: Option<&str>,
+        now: u64,
+    ) -> DbResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE pucks SET selected_client_id=?2, selection_counter=selection_counter+1, last_seen_ms=?3 WHERE device_id=?1",
+            params![device_id, selected_client_id, now as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_client(&self, client_id: &str) -> DbResult<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let rows = tx.execute("DELETE FROM clients WHERE client_id=?1", params![client_id])?;
+        tx.execute(
+            "UPDATE pucks SET selected_client_id=NULL, selection_counter=selection_counter+1 WHERE selected_client_id=?1",
+            params![client_id],
+        )?;
+        tx.commit()?;
+        Ok(rows > 0)
+    }
+
     pub fn update_puck_zone(&self, device_id: &str, zone: &str, now: u64) -> DbResult<()> {
         let conn = self.lock();
         conn.execute(
@@ -984,20 +1095,39 @@ impl Db {
     pub fn recover_on_start(&self, now: u64) -> DbResult<usize> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let affected: Vec<String> = {
-            let mut stmt =
-                tx.prepare("SELECT id FROM prompts WHERE status IN ('recording','processing')")?;
-            stmt.query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
+        let affected: Vec<(String, String, Option<String>, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, status, archive_path, asr_audio_path FROM prompts WHERE status IN ('recording','processing')",
+            )?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
         };
         let affected_count = affected.len();
-        for id in &affected {
+        let mut failed_count = 0usize;
+        for (id, status, archive_path, asr_path) in &affected {
+            // HUB-4: processing prompts with saved audio stay queued for finalization
+            // after restart (re-queued by the engine from stored audio).
+            if status == "processing" && (archive_path.is_some() || asr_path.is_some()) {
+                tx.execute(
+                    "UPDATE prompts SET updated_at_ms=?2 WHERE id=?1",
+                    params![id, now as i64],
+                )?;
+                continue;
+            }
             tx.execute(
                 "UPDATE prompts SET status='failed', error_code='server_restart', delivery_status='not_required',
                     ended_at_ms=?2, updated_at_ms=?2 WHERE id=?1",
                 params![id, now as i64],
             )?;
             Self::bump_prompt_updated(&tx, id, now)?;
+            failed_count += 1;
         }
         let pending: Vec<String> = {
             let mut stmt = tx.prepare(
@@ -1014,7 +1144,7 @@ impl Db {
             Self::bump_prompt_updated(&tx, id, now)?;
         }
         tx.commit()?;
-        Ok(affected_count + pending.len())
+        Ok(failed_count + pending.len() + if affected_count > failed_count { affected_count - failed_count } else { 0 })
     }
 
     pub fn text_retention_cleanup(&self, cutoff_ms: u64, now: u64) -> DbResult<usize> {
@@ -1072,6 +1202,69 @@ impl Db {
                     asr_audio_path: r.get(3)?,
                     transcript_text: r.get(4)?,
                 })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn update_archive_hash(
+        &self,
+        id: &str,
+        sha256: &str,
+        size_bytes: u64,
+        now: u64,
+    ) -> DbResult<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE prompts SET archive_sha256=?2, archive_size_bytes=?3, updated_at_ms=?4 WHERE id=?1",
+            params![id, sha256, size_bytes as i64, now as i64],
+        )?;
+        Self::bump_prompt_updated(&tx, id, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_processing_prompts(&self) -> DbResult<Vec<(String, String, Option<String>, Option<String>, String, u64, Option<String>, Option<String>, String, Option<String>)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, status, archive_path, asr_audio_path, language, started_at_ms,
+                    target_client_id, target_zone, activation, source_kind
+             FROM prompts WHERE status='processing' ORDER BY seq ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)? as u64,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn prompts_for_hash_repair(&self) -> DbResult<Vec<(String, String, Option<String>, Option<u64>)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, archive_path, archive_sha256, archive_size_bytes FROM prompts
+             WHERE archive_path IS NOT NULL AND archive_sha256 IS NOT NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
@@ -1330,7 +1523,7 @@ mod tests {
     fn migrations_idempotent_and_prompt_lifecycle() {
         let db = Db::open_in_memory().unwrap();
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(db.schema_version().unwrap(), migrations::LATEST_VERSION);
         let id = voiceinput_protocol::NewId::generate().to_string();
         let seq = db.insert_prompt_recording(&sample_prompt(&id)).unwrap();
         assert_eq!(seq, 1);

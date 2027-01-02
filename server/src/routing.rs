@@ -15,6 +15,7 @@ pub struct RouteClient {
     pub activity_received_ms: Option<u64>,
     pub voice_commands_pref: Option<bool>,
     pub audio_capture: bool,
+    pub last_seen_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -66,10 +67,13 @@ pub struct RecordingRoute {
 fn reason_wire(r: TargetReason) -> &'static str {
     match r {
         TargetReason::ManualSelf => "manual_self",
+        TargetReason::ManualExplicit => "manual_explicit",
+        TargetReason::ManualPuckReceiver => "manual_puck_receiver",
         TargetReason::ManualPuckZone => "manual_puck_zone",
         TargetReason::AutoActivity => "auto_activity",
         TargetReason::FallbackDefault => "fallback_default",
         TargetReason::TargetOffline => "target_offline",
+        TargetReason::Unknown => "unknown",
     }
 }
 
@@ -145,7 +149,7 @@ impl RoutingManager {
                     .iter()
                     .find(|c| Some(c.id.as_str()) == target_client_id)
                     .map(|c| c.zone.clone());
-                self.pinned_reason = Some(TargetReason::ManualSelf);
+                self.pinned_reason = Some(TargetReason::ManualExplicit);
             }
             SelectMode::Auto => {
                 self.mode = Some(TargetMode::Auto);
@@ -177,12 +181,12 @@ impl RoutingManager {
         let chosen = in_zone
             .iter()
             .filter(|c| c.online && c.activity_received_ms.is_some())
-            .max_by_key(|c| c.last_active_ms.unwrap_or(0))
+            .max_by(|a, b| a.last_active_ms.unwrap_or(0).cmp(&b.last_active_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
             .or_else(|| {
                 in_zone
                     .iter()
                     .filter(|c| c.online)
-                    .max_by_key(|c| c.activity_received_ms.unwrap_or(0))
+                    .max_by(|a, b| a.activity_received_ms.unwrap_or(0).cmp(&b.activity_received_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
             });
         self.mode = Some(TargetMode::Pinned);
         self.pinned_client_id = chosen.map(|c| c.id.clone());
@@ -292,17 +296,17 @@ impl RoutingManager {
                     let chosen = in_zone
                         .iter()
                         .filter(|c| c.online && is_fresh(c, cfg, now_ms))
-                        .max_by_key(|c| c.last_active_ms.unwrap_or(0))
+                        .max_by(|a, b| a.last_active_ms.unwrap_or(0).cmp(&b.last_active_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
                         .or_else(|| {
                             in_zone
                                 .iter()
                                 .filter(|c| c.online)
-                                .max_by_key(|c| c.activity_received_ms.unwrap_or(0))
+                                .max_by(|a, b| a.activity_received_ms.unwrap_or(0).cmp(&b.activity_received_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
                         })
                         .or_else(|| {
                             in_zone
                                 .iter()
-                                .max_by_key(|c| c.activity_received_ms.unwrap_or(0))
+                                .max_by(|a, b| a.activity_received_ms.unwrap_or(0).cmp(&b.activity_received_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
                         });
                     self.current_client_id = chosen.map(|c| c.id.clone());
                     self.current_reason = Some(TargetReason::ManualPuckZone);
@@ -419,7 +423,7 @@ impl RoutingManager {
                 .collect();
             if let Some(c) = zone_default
                 .iter()
-                .max_by_key(|c| c.activity_received_ms.unwrap_or(0))
+                .max_by(|a, b| a.activity_received_ms.unwrap_or(0).cmp(&b.activity_received_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
             {
                 (Some(*c), TargetReason::FallbackDefault)
             } else {
@@ -539,17 +543,17 @@ pub fn pick_client_in_zone<'a>(
     in_zone
         .iter()
         .filter(|c| c.online && is_fresh_generic(c))
-        .max_by_key(|c| c.last_active_ms.unwrap_or(0))
+        .max_by(|a, b| a.last_active_ms.unwrap_or(0).cmp(&b.last_active_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
         .or_else(|| {
             in_zone
                 .iter()
                 .filter(|c| c.online)
-                .max_by_key(|c| c.activity_received_ms.unwrap_or(0))
+                .max_by(|a, b| a.activity_received_ms.unwrap_or(0).cmp(&b.activity_received_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
         })
         .or_else(|| {
             in_zone
                 .iter()
-                .max_by_key(|c| c.activity_received_ms.unwrap_or(0))
+                .max_by(|a, b| a.activity_received_ms.unwrap_or(0).cmp(&b.activity_received_ms.unwrap_or(0)).then_with(|| a.last_seen_ms.cmp(&b.last_seen_ms)).then_with(|| b.id.cmp(&a.id)))
         })
         .copied()
 }
@@ -640,6 +644,7 @@ mod tests {
             activity_received_ms: None,
             voice_commands_pref: Some(true),
             audio_capture: true,
+            last_seen_ms: 0,
         }
     }
 

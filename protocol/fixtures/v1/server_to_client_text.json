@@ -1,15 +1,15 @@
 {
   "v": 1,
   "type": "text",
-  "ts_ms": 1767225605210,
+  "ts_ms": 1767225600100,
   "payload": {
-    "created_at_ms": 1767225605200,
+    "created_at_ms": 1767225600100,
     "final": true,
     "inject": true,
-    "language": "ru",
+    "language": "en",
     "mode": "paste",
     "prompt_id": "0195c1a0-1111-7222-8333-444455556666",
-    "text": "Открой файл",
+    "text": "Open the file",
     "transcript_id": "0195c1b1-1111-7222-8333-444455556666"
   }
 }

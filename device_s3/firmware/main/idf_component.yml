@@ -1,0 +1,4 @@
+# Q-23: pinned ESP-IDF version is recorded here once both board builds are verified on hardware.
+# Target baseline for ESP32-S3-Touch-LCD-1.85B / AMOLED-1.75C.
+espressif/esp_lvgl_port: "~2.4"
+espressif/esp_websocket_client: "~1.2"

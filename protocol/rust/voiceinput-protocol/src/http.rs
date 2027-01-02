@@ -291,6 +291,14 @@ pub struct ClientsResponse {
     pub clients: Vec<ClientStatus>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DevicesResponse {
+    pub v: u16,
+    pub devices: Vec<crate::msg::DeviceEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PucksResponse {
     pub v: u16,

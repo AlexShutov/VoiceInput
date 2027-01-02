@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "type": "hello",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "app_version": "0.1.0",
+    "boot_id": "0b6f0c34-1111-4222-8333-444455556666",
+    "capabilities": {
+      "archive_upload": true,
+      "audio_capture": true,
+      "hotkey_ptt": true,
+      "injection": true
+    },
+    "client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+    "language": "en",
+    "name": "MacBook Pro Alex",
+    "os": "macos",
+    "preferences": {
+      "language": "en",
+      "voice_commands": true
+    },
+    "zone": "mac"
+  }
+}

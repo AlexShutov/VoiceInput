@@ -204,41 +204,74 @@ impl CommandsMatcher {
                     for k in 0..l {
                         let phrase_tok = &phrase[k];
                         let (word, text_tok) = &norm[i + k];
-                        // Allow one-edit fuzzy mistakes even in the first command word
-                        // (real live ASR may hear "кондец промпта" instead of "конец промпта").
-                        if token_matches(phrase_tok, text_tok, false, self.fuzzy_max) {
+                        // ENG-13: the first token must match exactly; later tokens may
+                        // use bounded fuzzy matching.
+                        if token_matches(phrase_tok, text_tok, k == 0, self.fuzzy_max) {
                             continue;
                         }
                         let plen = phrase_tok.chars().count();
                         let tlen = text_tok.chars().count();
                         let dur = word.end_sample.saturating_sub(word.start_sample);
-                        // Live ASR may glue a boundary word to the command: "промпта" + "тест"
-                        // becomes "промптатест". Accept a command-word prefix of the last
-                        // token (start phrases) or a suffix of the first token (stop phrases)
-                        // and estimate the phrase boundary inside that token.
+                        // ENG-13: tolerate glued boundary words only when the remainder is
+                        // a known separate command/glue word (e.g. "and"/"enter"), never a
+                        // longer ordinary word like "prompting" or "prompts".
+                        let glue_ok = ["and", "enter", "prompt", "prompts"];
                         if k == l - 1
                             && l > 1
-                            && plen >= 4
+                            && plen >= 3
                             && tlen > plen
                             && text_tok.starts_with(phrase_tok)
                         {
-                            end_sample = word.start_sample + dur * plen as u64 / tlen as u64;
-                            continue;
+                            let rem = &text_tok[plen..];
+                            if glue_ok.contains(&rem) || rem.is_empty() {
+                                end_sample = word.start_sample + dur * plen as u64 / tlen as u64;
+                                continue;
+                            }
                         }
                         if kind == PhraseKind::Stop
                             && k == 0
                             && l > 1
-                            && plen >= 4
+                            && plen >= 3
                             && tlen > plen
                             && text_tok.ends_with(phrase_tok)
                         {
                             let prefix_len = tlen - plen;
-                            start_sample =
-                                word.start_sample + dur * prefix_len as u64 / tlen as u64;
-                            continue;
+                            let rem = &text_tok[..prefix_len];
+                            if glue_ok.contains(&rem) || rem.is_empty() {
+                                start_sample =
+                                    word.start_sample + dur * prefix_len as u64 / tlen as u64;
+                                continue;
+                            }
                         }
                         ok = false;
                         break;
+                    }
+                    if ok {
+                        // ENG-13: reject fuzzy matches crossing a sentence boundary.
+                        let crosses_sentence = (i..i + l - 1).any(|j| {
+                            let raw = norm[j].0.text.as_str();
+                            raw.ends_with('.') || raw.ends_with('?') || raw.ends_with('!')
+                        });
+                        if crosses_sentence {
+                            ok = false;
+                        }
+                    }
+                    if ok && kind == PhraseKind::Stop {
+                        // ENG-13: a stop phrase must end an utterance or be followed by a pause.
+                        let after = i + l;
+                        if after < norm.len() {
+                            let prev_raw = norm[i + l - 1].0.text.as_str();
+                            let punctuation_end = prev_raw.ends_with('.')
+                                || prev_raw.ends_with('?')
+                                || prev_raw.ends_with('!');
+                            let gap = norm[after]
+                                .0
+                                .start_sample
+                                .saturating_sub(norm[i + l - 1].0.end_sample);
+                            if !punctuation_end && gap < 8_000 {
+                                ok = false;
+                            }
+                        }
                     }
                     if ok {
                         let auto_enter = kind == PhraseKind::Stop
@@ -365,7 +398,14 @@ pub fn detect_auto_enter_suffix(
         .collect();
     for suffix in suffixes {
         let l = suffix.len();
-        if l == 0 || norm.len() < l {
+        if l == 0 || norm.is_empty() {
+            continue;
+        }
+        let joined_suffix: String = suffix.concat();
+        if norm.len() < l {
+            if norm[0].1 == joined_suffix {
+                return Some((norm[0].0.start_sample, norm[0].0.end_sample));
+            }
             continue;
         }
         let mut ok = true;
@@ -382,8 +422,7 @@ pub fn detect_auto_enter_suffix(
         if ok {
             return Some((norm[0].0.start_sample, norm[l - 1].0.end_sample));
         }
-        // ASR may glue suffix tokens into one word: "и ввод" -> "иввод".
-        let joined_suffix: String = suffix.concat();
+        // ASR may glue suffix tokens into one word: "and enter" -> "andenter".
         if norm[0].1 == joined_suffix {
             return Some((norm[0].0.start_sample, norm[0].0.end_sample));
         }
@@ -425,27 +464,26 @@ mod tests {
     #[test]
     fn commit_match_start_and_stop() {
         let mut m = matcher();
-        let words = vec![w("Начало", 100, 400), w("промпта!", 450, 900)];
+        let words = vec![w("Start", 100, 400), w("prompt", 450, 900)];
         let hit = m.detect(PhraseKind::Start, &words, true).unwrap();
         assert_eq!(hit.start_sample, 1600);
         assert_eq!(hit.end_sample, 14400);
-        let stop = vec![w("конец", 2000, 2300), w("промта", 2350, 2700)];
+        let stop = vec![w("end", 2000, 2300), w("prompt", 2350, 2700)];
         let hit2 = m.detect(PhraseKind::Stop, &stop, true).unwrap();
         assert_eq!(hit2.kind, PhraseKind::Stop);
-        assert!(hit2.phrase_index < 4);
     }
 
     #[test]
     fn partial_requires_confirmation() {
         let mut m = matcher();
-        let words = vec![w("начало", 100, 400), w("промпта", 500, 900)];
+        let words = vec![w("start", 100, 400), w("prompt", 500, 900)];
         assert!(m.detect(PhraseKind::Start, &words, false).is_none());
         let hit = m.detect(PhraseKind::Start, &words, false).unwrap();
         assert_eq!(hit.kind, PhraseKind::Start);
         // next partial without match resets candidate
-        let words2 = vec![w("начало", 100, 400), w("промпта", 500, 900)];
+        let words2 = vec![w("start", 100, 400), w("prompt", 500, 900)];
         assert!(
-            m.detect(PhraseKind::Start, &[w("что-то", 1000, 1200)], false)
+            m.detect(PhraseKind::Start, &[w("something", 1000, 1200)], false)
                 .is_none()
         );
         assert!(m.detect(PhraseKind::Start, &words2, false).is_none());
@@ -454,15 +492,15 @@ mod tests {
     #[test]
     fn wrong_first_token_not_matched_and_old_phrase_out_of_window() {
         let mut m = matcher();
-        let words = vec![w("начнем", 100, 400), w("промпта", 500, 900)];
+        // ENG-13: first token must match exactly ("starts" is not "start").
+        let words = vec![w("starts", 100, 400), w("prompt", 500, 900)];
         assert!(m.detect(PhraseKind::Start, &words, true).is_none());
-        // вариант "начала промпта" поддержан явно в списке фраз
-        let variant = vec![w("начала", 100, 400), w("промпта", 500, 900)];
+        let variant = vec![w("start", 100, 400), w("prompt", 500, 900)];
         let hit_var = m.detect(PhraseKind::Start, &variant, true).unwrap();
         assert_eq!(hit_var.kind, PhraseKind::Start);
-        let mut all = vec![w("начало", 0, 300), w("промпта", 350, 700)];
+        let mut all = vec![w("start", 0, 300), w("prompt", 350, 700)];
         for i in 0..10 {
-            all.push(w("слово", 1000 + i * 300, 1200 + i * 300));
+            all.push(w("word", 1000 + i * 300, 1200 + i * 300));
         }
         // caller passes recent window only; old phrase outside window is not seen
         assert!(m.detect(PhraseKind::Start, &all[4..], true).is_none());
@@ -473,29 +511,35 @@ mod tests {
     #[test]
     fn glued_words_at_command_boundary() {
         let mut m = matcher();
-        // "начало промпта" + "тест" слились в "промптатест"
-        let words = vec![w("Начало", 0, 300), w("промптатест", 350, 950)];
+        let words = vec![w("Start", 0, 300), w("promptand", 350, 950)];
         let hit = m.detect(PhraseKind::Start, &words, true).unwrap();
         assert_eq!(hit.kind, PhraseKind::Start);
-        // phrase end estimated inside the glued token, not at its end
         assert!(hit.end_sample > 350 * 16 && hit.end_sample < 950 * 16);
-        // "тест" слился с "конец" перед стоп-фразой
-        let words2 = vec![w("тестконец", 1000, 1600), w("промпта", 1650, 2100)];
+        let words2 = vec![w("andend", 1000, 1600), w("prompt", 1650, 2100)];
         let hit2 = m.detect(PhraseKind::Stop, &words2, true).unwrap();
         assert_eq!(hit2.kind, PhraseKind::Stop);
         assert!(hit2.start_sample > 1000 * 16 && hit2.start_sample < 1600 * 16);
     }
 
     #[test]
-    fn fuzzy_misrecognized_first_command_word() {
+    fn eng13_false_positives_do_not_match() {
         let mut m = matcher();
-        let words = vec![w("Кондец", 100, 400), w("промпта", 450, 900)];
-        let hit = m.detect(PhraseKind::Stop, &words, true).unwrap();
-        assert_eq!(hit.kind, PhraseKind::Stop);
-        // start phrase with the same kind of ASR typo also works
-        let words2 = vec![w("Начяло", 100, 400), w("промпта", 450, 900)];
-        let hit2 = m.detect(PhraseKind::Start, &words2, true).unwrap();
-        assert_eq!(hit2.kind, PhraseKind::Start);
+        let w1 = vec![w("start", 100, 400), w("prompting", 450, 900)];
+        assert!(m.detect(PhraseKind::Start, &w1, true).is_none());
+        // stop phrase followed without pause by ordinary speech
+        let w2 = vec![
+            w("the", 100, 200),
+            w("end", 250, 400),
+            w("prompt", 420, 700),
+            w("matters", 730, 900),
+        ];
+        assert!(m.detect(PhraseKind::Stop, &w2, true).is_none());
+        // crossing sentence boundary
+        let w3 = vec![w("the", 100, 200), w("end.", 250, 400), w("Prompt", 420, 700)];
+        assert!(m.detect(PhraseKind::Stop, &w3, true).is_none());
+        // pause/end of utterance is accepted
+        let w4 = vec![w("end", 250, 400), w("prompt", 420, 700)];
+        assert!(m.detect(PhraseKind::Stop, &w4, true).is_some());
     }
 
     #[test]
@@ -527,15 +571,15 @@ mod auto_enter_tests {
         let dc = crate::config::DictationConfig::default();
         let mut m = CommandsMatcher::from_dictation(&dc);
         let words = vec![
-            w("конец", 1000, 1300),
-            w("промпта", 1350, 1700),
-            w("и", 1750, 1800),
-            w("ввод", 1850, 2100),
+            w("end", 1000, 1300),
+            w("prompt", 1350, 1700),
+            w("and", 1750, 1800),
+            w("enter", 1850, 2100),
         ];
         let hit = m.detect(PhraseKind::Stop, &words, true).unwrap();
         assert!(hit.auto_enter, "long phrase must set auto_enter");
-        assert_eq!(hit.normalized_words, vec!["конец", "промпта", "и", "ввод"]);
-        let short = vec![w("конец", 1000, 1300), w("промпта", 1350, 1700)];
+        assert_eq!(hit.normalized_words, vec!["end", "prompt", "and", "enter"]);
+        let short = vec![w("end", 1000, 1300), w("prompt", 1350, 1700)];
         let hit_short = m.detect(PhraseKind::Stop, &short, true).unwrap();
         assert!(!hit_short.auto_enter);
     }
@@ -544,9 +588,7 @@ mod auto_enter_tests {
     fn suffix_detection_accepts_overlapping_word_boundary() {
         let dc = crate::config::DictationConfig::default();
         let suffixes = auto_enter_suffixes(&dc.stop_commands, &dc.auto_enter_commands);
-        // ASR timestamps may overlap: suffix starts slightly before the stop phrase end
-        // but finishes after it, so filtering must use end_sample > after_sample.
-        let words = vec![w("и", 1590, 1650), w("ввод", 1660, 1900)];
+        let words = vec![w("and", 1590, 1650), w("enter", 1660, 1900)];
         let hit = detect_auto_enter_suffix(&words, 1600 * 16, &suffixes, 1);
         assert!(hit.is_some());
     }
@@ -555,13 +597,12 @@ mod auto_enter_tests {
     fn suffix_detection_handles_separate_and_glued_tokens() {
         let dc = crate::config::DictationConfig::default();
         let suffixes = auto_enter_suffixes(&dc.stop_commands, &dc.auto_enter_commands);
-        assert!(suffixes.contains(&vec!["и".to_string(), "ввод".to_string()]));
-        assert!(suffixes.contains(&vec!["ввод".to_string()]));
-        let words = vec![w("и", 1800, 1900), w("ввод", 1950, 2200)];
+        assert!(suffixes.contains(&vec!["and".to_string(), "enter".to_string()]));
+        let words = vec![w("and", 1800, 1900), w("enter", 1950, 2200)];
         let hit = detect_auto_enter_suffix(&words, 1600 * 16, &suffixes, 1).unwrap();
         assert_eq!(hit.0, 1800 * 16);
         assert_eq!(hit.1, 2200 * 16);
-        let glued = vec![w("иввод", 1800, 2200)];
+        let glued = vec![w("andenter", 1800, 2200)];
         let hit_glued = detect_auto_enter_suffix(&glued, 1600 * 16, &suffixes, 1);
         assert!(hit_glued.is_some());
     }

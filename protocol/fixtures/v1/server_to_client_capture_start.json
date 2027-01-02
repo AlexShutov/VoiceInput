@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "capture.start",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "activation": "commands",
+    "channels": 1,
+    "frame_ms": 20,
+    "language": "en",
+    "pre_roll_ms": 1000,
+    "sample_rate": 16000,
+    "stream_id": "a1b2c3d4-1111-4222-8333-444455556666"
+  }
+}

@@ -143,6 +143,8 @@ pub async fn status(
             stereo_mics: true,
             archive_flac: Some(true),
             fts_search: Some(true),
+            receiver_select: Some(true),
+            biometric: Some(true),
         }),
     };
     Ok(Json(payload))
@@ -435,7 +437,7 @@ async fn get_audio_inner(
     id: &str,
     asr: bool,
 ) -> Result<Response, ApiError> {
-    let role = role_auth(app, headers, &[AuthRole::Client, AuthRole::Hermes])?;
+    let role = role_auth(app, headers, &[AuthRole::Client, AuthRole::Hermes, AuthRole::Puck])?;
     let exists = app
         .db
         .prompt_exists_and_status(id)
@@ -764,6 +766,39 @@ pub async fn list_pucks(
     }))
 }
 
+pub async fn list_devices(
+    axum::extract::State(app): axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<voiceinput_protocol::http::DevicesResponse>, ApiError> {
+    let _role = role_auth(&app, &headers, &[AuthRole::Client, AuthRole::Hermes])?;
+    let snap = app.engine.query().await;
+    Ok(Json(voiceinput_protocol::http::DevicesResponse {
+        v: PROTOCOL_VERSION,
+        devices: snap.devices,
+        revision: None,
+    }))
+}
+
+pub async fn delete_client(
+    axum::extract::State(app): axum::extract::State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(client_id): axum::extract::Path<String>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let _role = role_auth(&app, &headers, &[AuthRole::Client, AuthRole::Hermes])?;
+    if !voiceinput_protocol::ids::is_valid_uuid(&client_id) {
+        return Err(ApiError::validation("client_id", "client_id must be a UUID"));
+    }
+    let removed = app.engine.delete_client(client_id).await;
+    if removed {
+        Ok(axum::http::StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::from_protocol(voiceinput_protocol::ProtocolError::new(
+            voiceinput_protocol::ErrorCode::UnknownClient,
+            "unknown client",
+        )))
+    }
+}
+
 pub async fn post_target(
     axum::extract::State(app): axum::extract::State<AppState>,
     headers: HeaderMap,
@@ -787,6 +822,7 @@ pub async fn post_target(
     let sel = SelectTargetPayload {
         mode,
         target_client_id: req.client_id.clone(),
+        source: Some("http".into()),
     };
     let target = app
         .engine

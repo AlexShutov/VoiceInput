@@ -69,6 +69,27 @@ pub async fn spawn_with_engine<F: FnOnce(&mut Config)>(
     cfg.logging.file_enabled = false;
     cfg.logging.level = "warn".into();
     cfg.audio.max_queued_audio_ms = 15_000;
+    // Tests exercise the legacy Russian command vocabulary explicitly; hub defaults are English.
+    cfg.asr.default_language = "ru".into();
+    cfg.asr.allowed_languages = vec!["ru".into()];
+    cfg.dictation.commands = vec![
+        "начало промпта".into(),
+        "начала промпта".into(),
+        "начало промта".into(),
+        "начала промта".into(),
+    ];
+    cfg.dictation.stop_commands = vec![
+        "конец промпта".into(),
+        "конец промта".into(),
+        "конец промт".into(),
+        "конец промпт".into(),
+    ];
+    cfg.dictation.auto_enter_commands = vec![
+        "конец промпта и ввод".into(),
+        "конец промта и ввод".into(),
+        "конец промпта ввод".into(),
+        "конец промта ввод".into(),
+    ];
     cfg.dictation.min_prompt_ms = 150;
     cfg.dictation.pre_roll_ms_clients = 250;
     cfg.dictation.pre_roll_ms_puck = 1000;
@@ -134,7 +155,7 @@ pub fn puck_hello(
     PuckHello {
         device_id: id.to_string(),
         name: Some(format!("Puck {id}")),
-        hardware: Some("waveshare-s3-1.85b".into()),
+        hardware: Some(voiceinput_protocol::msg::HardwareKind::Lcd185b),
         fw_version: "0.1.0-test".into(),
         boot_id: voiceinput_protocol::NewId::generate().to_string(),
         awake_reason: None,
@@ -146,13 +167,23 @@ pub fn puck_hello(
             voice_commands: Some(v),
             language: Some("ru".into()),
         }),
-        battery: BatteryState {
+        battery: Some(BatteryState {
             percent: 88,
             charging: Some(power_source == PowerSource::Usb),
             voltage_mv: Some(4100),
-        },
+            power_source: None,
+        }),
         capabilities: None,
         activation_caps: None,
+        selected_client_id: None,
+        muted: None,
+        muted_changed_at_ms: None,
+        muted_revision: None,
+        lock_enabled: None,
+        lock_revision: None,
+        archive_enabled: None,
+        archive_revision: None,
+        archive_storage: None,
     }
 }
 
@@ -321,6 +352,8 @@ pub fn audio_begin_commands_client(stream_id: &str) -> AudioBeginPayload {
         pre_roll_ms: Some(250),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     }
 }
 
@@ -335,6 +368,8 @@ pub fn audio_begin_commands_puck(stream_id: &str) -> AudioBeginPayload {
         pre_roll_ms: Some(1000),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     }
 }
 
@@ -703,6 +738,7 @@ pub fn _select_self_payload() -> SelectTargetPayload {
     SelectTargetPayload {
         mode: SelectMode::SelfTarget,
         target_client_id: None,
+        source: None,
     }
 }
 

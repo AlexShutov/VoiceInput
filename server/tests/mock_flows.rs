@@ -640,7 +640,7 @@ async fn puck_stereo_commands_and_usb_button() {
         .expect("asr asset");
     assert_eq!(asr["channels"], json!(1));
 
-    // USB puck button tap must not start recording (phrases only on USB).
+    // PUCK-01: USB puck button is active and starts recording inside the commands stream.
     puck.send_env(
         "button",
         None,
@@ -648,14 +648,22 @@ async fn puck_stereo_commands_and_usb_button() {
             action: ButtonAction::Tap,
             press_id: Some(7),
             hold_ms: Some(120),
+            gesture: None,
         },
     )
     .await;
     let got = client.drain(400).await;
     assert!(
-        !got.iter().any(|e| e.typ == "recording.started"),
-        "USB puck button must not start recording"
+        got.iter().any(|e| e.typ == "recording.started"),
+        "USB puck button must start recording (PUCK-01)"
     );
+    puck.send_env(
+        "cancel",
+        None,
+        &voiceinput_protocol::msg::CancelPayload { prompt_id: None },
+    )
+    .await;
+    let _ = client.drain(300).await;
     // Muted USB puck rejected on next audio.begin with error muted.
     puck.send_env(
         "mute.set",
@@ -1103,6 +1111,8 @@ async fn hotkey_fresh_stream_delivery() {
         pre_roll_ms: Some(250),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     };
     ws.send_env("audio.begin", None, &begin).await;
     let mut frames = FrameGenerator::new(1);
@@ -1578,6 +1588,8 @@ async fn ws_protocol_errors_auth_bad_frames_and_timeouts() {
         pre_roll_ms: Some(250),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     };
     ws.send_env("audio.begin", None, &begin).await;
     // three bad frames (bad magic)
@@ -1641,6 +1653,8 @@ async fn background_finalization_limit_and_active_conflict() {
         pre_roll_ms: Some(250),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     };
     ws.send_env("audio.begin", None, &begin).await;
     let mut frames = FrameGenerator::new(1);

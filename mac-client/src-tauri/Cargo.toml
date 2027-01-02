@@ -24,7 +24,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 anyhow = "1"
-cpal = "0.15"
+cpal = "0.16"
 rubato = "0.15"
 flacenc = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

@@ -28,7 +28,7 @@ use tokio::sync::{mpsc, oneshot};
 use voiceinput_protocol::audio::AudioFrameHeader;
 use voiceinput_protocol::http::{ActiveSourceDto, ClientStatus, PuckStatus};
 use voiceinput_protocol::msg::{
-    Activation, ActivationConfig, ActivityPayload, AudioBeginPayload, AudioEndPayload,
+    DeviceEntry, DevicesListPayload, Activation, ActivationConfig, ActivityPayload, AudioBeginPayload, AudioEndPayload,
     AudioEndReason, BatteryState, ButtonAction, ButtonPayload, CancelPayload, CaptureStartPayload,
     CaptureStopPayload, ClientHello, DeliveryStatus, ErrorDetail, ErrorPayload, HelloOkPayload,
     HubState, LanguagePayload, MuteSetPayload, OsKind, PowerSource, PreferencesSet, PreviewPayload,
@@ -50,6 +50,22 @@ pub enum ConnOut {
     Json(voiceinput_protocol::msg::WsEnvelope),
     Close { code: u16, reason: String },
     Pong(Vec<u8>),
+}
+
+/// Extended message commands (Voice Lock, receiver selection, archive).
+pub enum ExtCmd {
+    SelectTargetPuck { source: SourceKey, payload: SelectTargetPayload },
+    EnrollBegin { source: SourceKey, payload: voiceinput_protocol::msg::EnrollBeginPayload },
+    EnrollFinish { source: SourceKey, payload: voiceinput_protocol::msg::EnrollFinishPayload },
+    EnrollCancel { source: SourceKey, payload: voiceinput_protocol::msg::EnrollCancelPayload },
+    EnrollApprove { source: SourceKey, payload: voiceinput_protocol::msg::EnrollApprovePayload },
+    BiometricTestBegin { source: SourceKey, payload: voiceinput_protocol::msg::BiometricTestBeginPayload },
+    BiometricKey { source: SourceKey, payload: voiceinput_protocol::msg::BiometricKeyPayload },
+    BiometricRead { source: SourceKey, payload: voiceinput_protocol::msg::BiometricReadPayload },
+    BiometricKeyDeleted { source: SourceKey, payload: voiceinput_protocol::msg::BiometricKeyDeletedPayload },
+    BiometricDisabled { source: SourceKey, payload: voiceinput_protocol::msg::BiometricDisabledPayload },
+    ArchiveStorageStatus { source: SourceKey, payload: voiceinput_protocol::msg::ArchiveStorageStatusPayload },
+    ArchiveAck { source: SourceKey, payload: voiceinput_protocol::msg::ArchiveAckPayload },
 }
 
 /// Commands processed by the single hub engine actor.
@@ -154,6 +170,8 @@ pub enum EngineCmd {
     DeliveryTimeout {
         prompt_id: String,
     },
+    Ext(ExtCmd),
+    DeleteClient { client_id: String, reply: tokio::sync::oneshot::Sender<bool> },
     Tick,
     Query {
         reply: oneshot::Sender<EngineSnapshot>,
@@ -232,6 +250,7 @@ pub struct EngineSnapshot {
     pub active_sessions: u32,
     pub jobs_queued: u32,
     pub supervisor: Option<crate::asr::supervisor::SupervisorSnapshot>,
+    pub devices: Vec<DeviceEntry>,
 }
 
 #[derive(Clone)]
@@ -423,6 +442,53 @@ impl EngineHandle {
         self.send(EngineCmd::Battery { device_id, battery }).await;
     }
 
+    pub async fn ext(&self, cmd: ExtCmd) {
+        self.send(EngineCmd::Ext(cmd)).await;
+    }
+
+    pub async fn select_target_puck(&self, source: SourceKey, payload: SelectTargetPayload) {
+        self.ext(ExtCmd::SelectTargetPuck { source, payload }).await;
+    }
+    pub async fn enroll_begin(&self, source: SourceKey, payload: voiceinput_protocol::msg::EnrollBeginPayload) {
+        self.ext(ExtCmd::EnrollBegin { source, payload }).await;
+    }
+    pub async fn enroll_finish(&self, source: SourceKey, payload: voiceinput_protocol::msg::EnrollFinishPayload) {
+        self.ext(ExtCmd::EnrollFinish { source, payload }).await;
+    }
+    pub async fn enroll_cancel(&self, source: SourceKey, payload: voiceinput_protocol::msg::EnrollCancelPayload) {
+        self.ext(ExtCmd::EnrollCancel { source, payload }).await;
+    }
+    pub async fn enroll_approve(&self, source: SourceKey, payload: voiceinput_protocol::msg::EnrollApprovePayload) {
+        self.ext(ExtCmd::EnrollApprove { source, payload }).await;
+    }
+    pub async fn biometric_test_begin(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricTestBeginPayload) {
+        self.ext(ExtCmd::BiometricTestBegin { source, payload }).await;
+    }
+    pub async fn biometric_key(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricKeyPayload) {
+        self.ext(ExtCmd::BiometricKey { source, payload }).await;
+    }
+    pub async fn biometric_read(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricReadPayload) {
+        self.ext(ExtCmd::BiometricRead { source, payload }).await;
+    }
+    pub async fn biometric_key_deleted(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricKeyDeletedPayload) {
+        self.ext(ExtCmd::BiometricKeyDeleted { source, payload }).await;
+    }
+    pub async fn biometric_disabled(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricDisabledPayload) {
+        self.ext(ExtCmd::BiometricDisabled { source, payload }).await;
+    }
+    pub async fn archive_storage_status(&self, source: SourceKey, payload: voiceinput_protocol::msg::ArchiveStorageStatusPayload) {
+        self.ext(ExtCmd::ArchiveStorageStatus { source, payload }).await;
+    }
+    pub async fn archive_ack(&self, source: SourceKey, payload: voiceinput_protocol::msg::ArchiveAckPayload) {
+        self.ext(ExtCmd::ArchiveAck { source, payload }).await;
+    }
+
+    pub async fn delete_client(&self, client_id: String) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.send(EngineCmd::DeleteClient { client_id, reply: tx }).await;
+        rx.await.unwrap_or(false)
+    }
+
     pub async fn bad_frame_limit(&self, source: SourceKey, stream_id: String) {
         self.send(EngineCmd::BadFrameLimit { source, stream_id })
             .await;
@@ -510,6 +576,7 @@ impl ClientEntry {
             activity_received_ms: self.activity_received_ms,
             voice_commands_pref: self.voice_commands_pref,
             audio_capture: self.audio_capture,
+            last_seen_ms: self.last_seen_ms,
         }
     }
 }
@@ -535,6 +602,7 @@ struct PuckEntry {
     last_seen_ms: u64,
     last_ip: Option<String>,
     capturing: bool,
+    selected_client_id: Option<String>,
 }
 
 impl PuckEntry {
@@ -559,6 +627,7 @@ struct LiveState {
     start_floor_idx: usize,
     cmd_cursor_sample: u64,
     last_preview_clock_ms: u64,
+    last_session_base: Option<u64>,
     session_started_clock_ms: u64,
 }
 
@@ -656,6 +725,7 @@ struct Engine {
     current_source: Option<(SourceKind, String)>,
     last_target_broadcast: Option<TargetRef>,
     last_state_broadcast: Option<StatePayload>,
+    devices_revision: u64,
     streams: HashMap<String, StreamState>,
     stream_aliases: HashMap<String, String>,
     capture_requests: HashMap<SourceKey, CaptureRequest>,
@@ -669,6 +739,7 @@ struct Engine {
     last_retention_clock: u64,
     command_fsm: CommandFsm,
     command_stop_deadline_clock: Option<u64>,
+    command_stop_deadline_prompt: Option<String>,
     auto_enter_suffixes: Vec<Vec<String>>,
 }
 
@@ -779,8 +850,14 @@ impl Engine {
                         last_seen_ms: r.last_seen_ms,
                         last_ip: r.last_ip,
                         capturing: false,
+                        selected_client_id: None,
                     },
                 );
+            }
+        }
+        for (id, p) in pucks.iter_mut() {
+            if let Ok(Some(sel)) = db.puck_selected_client(id) {
+                p.selected_client_id = Some(sel);
             }
         }
         let routing = RoutingManager::new(&cfg.routing);
@@ -805,6 +882,7 @@ impl Engine {
             current_source: None,
             last_target_broadcast: None,
             last_state_broadcast: None,
+            devices_revision: 1,
             streams: HashMap::new(),
             stream_aliases: HashMap::new(),
             capture_requests: HashMap::new(),
@@ -818,6 +896,7 @@ impl Engine {
             last_retention_clock: 0,
             command_fsm: CommandFsm::new(),
             command_stop_deadline_clock: None,
+            command_stop_deadline_prompt: None,
             auto_enter_suffixes,
         };
         engine.last_retention_clock = engine.clock_ms();
@@ -963,7 +1042,7 @@ impl Engine {
                 cmd = rx.recv() => {
                     match cmd {
                         Some(EngineCmd::Shutdown { reply }) => {
-                            self.handle_shutdown().await;
+                            self.handle_shutdown(&mut rx).await;
                             let _ = reply.send(());
                             break;
                         }
@@ -1044,6 +1123,24 @@ impl Engine {
             } => self.handle_frame(source, stream_id, header, pcm),
             EngineCmd::AudioEnd { source, payload } => self.handle_audio_end(source, payload).await,
             EngineCmd::Button { source, payload } => self.handle_button(source, payload).await,
+            EngineCmd::DeleteClient { client_id, reply } => {
+                let removed = self.delete_client_cmd(&client_id).await;
+                let _ = reply.send(removed);
+            }
+            EngineCmd::Ext(cmd) => match cmd {
+                ExtCmd::SelectTargetPuck { source, payload } => self.select_target_puck(source, payload).await,
+                ExtCmd::EnrollBegin { source, payload } => self.enroll_begin(source, payload).await,
+                ExtCmd::EnrollFinish { source, payload } => self.enroll_finish(source, payload).await,
+                ExtCmd::EnrollCancel { source, payload } => self.enroll_cancel(source, payload).await,
+                ExtCmd::EnrollApprove { source, payload } => self.enroll_approve(source, payload).await,
+                ExtCmd::BiometricTestBegin { source, payload } => self.biometric_test_begin(source, payload).await,
+                ExtCmd::BiometricKey { source, payload } => self.biometric_key(source, payload).await,
+                ExtCmd::BiometricRead { source, payload } => self.biometric_read(source, payload).await,
+                ExtCmd::BiometricKeyDeleted { source, payload } => self.biometric_key_deleted(source, payload).await,
+                ExtCmd::BiometricDisabled { source, payload } => self.biometric_disabled(source, payload).await,
+                ExtCmd::ArchiveStorageStatus { source, payload } => self.archive_storage_status(source, payload).await,
+                ExtCmd::ArchiveAck { source, payload } => self.archive_ack(source, payload).await,
+            },
             EngineCmd::TextAck { client_id, payload } => {
                 self.handle_text_ack(client_id, payload).await
             }
@@ -1130,7 +1227,13 @@ impl Engine {
                 stereo_mics: true,
                 archive_flac: Some(true),
                 fts_search: Some(true),
+                receiver_select: Some(true),
+                biometric: Some(true),
             }),
+            devices: Some(self.device_entries()),
+            selected_client_id: None,
+            revision: Some(self.devices_revision),
+            archive_storage: None,
         }
     }
 
@@ -1172,7 +1275,13 @@ impl Engine {
                 stereo_mics: true,
                 archive_flac: Some(true),
                 fts_search: Some(true),
+                receiver_select: Some(true),
+                biometric: Some(true),
             }),
+            devices: Some(self.device_entries()),
+            selected_client_id: entry.selected_client_id.clone(),
+            revision: Some(self.devices_revision),
+            archive_storage: None,
         }
     }
 
@@ -1400,23 +1509,35 @@ impl Engine {
                     last_seen_ms: first_seen,
                     last_ip: None,
                     capturing: false,
+                    selected_client_id: None,
                 });
             if let Some(n) = &hello.name {
                 entry.name = n.clone();
             }
-            entry.hardware = hello.hardware.clone();
+            entry.hardware = hello.hardware.map(|h| hardware_wire(h).to_string());
             entry.fw_version = Some(hello.fw_version.clone());
             entry.boot_id = Some(hello.boot_id.clone());
             entry.zone = hello.zone.clone();
             entry.power_source = hello.power_source;
             entry.power_state = hello.power_state.clone();
-            entry.battery_percent = Some(hello.battery.percent);
-            entry.charging = hello.battery.charging;
-            entry.voltage_mv = hello.battery.voltage_mv;
+            if let Some(battery) = &hello.battery {
+                entry.battery_percent = Some(battery.percent);
+                entry.charging = battery.charging;
+                entry.voltage_mv = battery.voltage_mv;
+            }
             if let Some(prefs) = &hello.preferences
                 && let Some(v) = prefs.voice_commands
             {
                 entry.voice_commands_pref = Some(v);
+            }
+            if let Some(sel) = &hello.selected_client_id {
+                if voiceinput_protocol::ids::is_valid_uuid(sel) {
+                    if entry.selected_client_id.as_deref() != Some(sel.as_str()) {
+                        entry.selected_client_id = Some(sel.clone());
+                        self.devices_revision = self.devices_revision.wrapping_add(1).max(1);
+                        let _ = self.db.set_puck_selected(&device_id, Some(sel), now_w);
+                    }
+                }
             }
             entry.online = true;
             entry.conn_id = Some(conn_id);
@@ -1435,14 +1556,14 @@ impl Engine {
         let _ = self.db.upsert_puck(&PuckRow {
             device_id: device_id.clone(),
             name,
-            hardware: hello.hardware.clone(),
+            hardware: hello.hardware.map(|h| hardware_wire(h).to_string()),
             fw_version: Some(hello.fw_version.clone()),
             zone: hello.zone.clone(),
             muted: muted_now,
             first_seen_ms: first_seen,
             last_seen_ms: now_w,
-            last_battery_percent: Some(hello.battery.percent),
-            last_battery_charging: hello.battery.charging,
+            last_battery_percent: hello.battery.as_ref().map(|b| b.percent).or_else(|| self.pucks.get(&device_id).and_then(|p| p.battery_percent)),
+            last_battery_charging: hello.battery.as_ref().and_then(|b| b.charging).or_else(|| self.pucks.get(&device_id).and_then(|p| p.charging)),
             last_ip: peer_ip,
         });
         let key = SourceKey {
@@ -1468,6 +1589,7 @@ impl Engine {
         self.apply_route_outcome(&outcome);
         self.reconcile_capture(now_c2);
         self.broadcast_state();
+        self.broadcast_devices_to_pucks();
         Ok(hello_ok)
     }
 
@@ -1922,7 +2044,79 @@ impl Engine {
             active_sessions: self.asr.active_sessions(),
             jobs_queued: self.asr.jobs_queued(),
             supervisor: self.asr.supervisor_status(),
+            devices: self.device_entries(),
         }
+    }
+
+    /// Stable receiver list (HUB-06): ordered by first registration (last_seen fallback), then client_id.
+    fn device_entries(&self) -> Vec<DeviceEntry> {
+        let mut entries: Vec<DeviceEntry> = self
+            .clients
+            .values()
+            .map(|c| DeviceEntry {
+                client_id: c.client_id.clone(),
+                name: c.name.clone(),
+                os: if c.os == "windows" { OsKind::Windows } else { OsKind::Macos },
+                zone: Some(c.zone.clone()),
+                online: c.online,
+                last_seen_ms: Some(c.last_seen_ms),
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            a.last_seen_ms
+                .unwrap_or(0)
+                .cmp(&b.last_seen_ms.unwrap_or(0))
+                .then_with(|| a.client_id.cmp(&b.client_id))
+        });
+        entries
+    }
+
+    fn devices_list_for_puck(&self, device_id: &str) -> DevicesListPayload {
+        let selected = self
+            .pucks
+            .get(device_id)
+            .and_then(|p| p.selected_client_id.clone());
+        DevicesListPayload {
+            devices: self.device_entries(),
+            selected_client_id: selected,
+            revision: self.devices_revision,
+            session_id: self.pucks.get(device_id).and_then(|p| p.session_id.clone()),
+        }
+    }
+
+    fn broadcast_devices_to_pucks(&mut self) {
+        let ids: Vec<String> = self
+            .pucks
+            .iter()
+            .filter(|(_, p)| p.online)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let payload = self.devices_list_for_puck(&id);
+            let e = env("devices.list", &payload);
+            let _ = self.send_env_to_source(
+                &SourceKey { kind: SourceKind::Puck, id },
+                &e,
+            );
+        }
+    }
+
+    pub async fn delete_client_cmd(&mut self, client_id: &str) -> bool {
+        let existed = self.clients.remove(client_id).is_some() || self.db.delete_client(client_id).unwrap_or(false);
+        let _ = self.db.delete_client(client_id);
+        for p in self.pucks.values_mut() {
+            if p.selected_client_id.as_deref() == Some(client_id) {
+                p.selected_client_id = None;
+            }
+        }
+        if existed {
+            self.devices_revision = self.devices_revision.wrapping_add(1).max(1);
+            self.recompute_routing(self.clock_ms());
+            self.reconcile_capture(self.clock_ms());
+            self.broadcast_devices_to_pucks();
+            self.broadcast_state();
+        }
+        existed
     }
 }
 
@@ -2098,13 +2292,7 @@ impl Engine {
             );
             return;
         }
-        let passive_button = source.kind == SourceKind::Puck
-            && payload.activation == Activation::Button
-            && self
-                .pucks
-                .get(&source.id)
-                .map(|p| p.power_source == PowerSource::Usb)
-                .unwrap_or(false);
+        let passive_button = false;
         if payload.activation == Activation::Commands {
             let matched_pending = self
                 .capture_requests
@@ -2177,6 +2365,7 @@ impl Engine {
                 start_floor_idx: 0,
                 cmd_cursor_sample: 0,
                 last_preview_clock_ms: 0,
+                last_session_base: None,
                 session_started_clock_ms: now_c,
             });
         }
@@ -2350,11 +2539,18 @@ impl Engine {
         let now_c = now_c.max(self.clock_ms());
         let start_guard = self.cfg.dictation.start_guard_ms as u64 * 16;
         let raw_start = phrase.end_sample.saturating_add(start_guard);
-        let clients_v = self.route_clients();
-        let pucks_v = self.route_pucks();
-        let route = self
-            .routing
-            .recording_route(RecTrigger::Current, &clients_v, &pucks_v);
+        let source_hint = self
+            .streams
+            .get(canonical)
+            .map(|s| s.source.clone());
+        let route = match source_hint {
+            Some(ref src) => self.recording_route_for_source(src, RecTrigger::Current),
+            None => {
+                let clients_v = self.route_clients();
+                let pucks_v = self.route_pucks();
+                self.routing.recording_route(RecTrigger::Current, &clients_v, &pucks_v)
+            }
+        };
         let capacity = self.recording_capacity_samples();
         let (
             buffer,
@@ -2484,11 +2680,18 @@ impl Engine {
                 "another prompt is in progress",
             ));
         }
-        let clients_v = self.route_clients();
-        let pucks_v = self.route_pucks();
-        let route = self
-            .routing
-            .recording_route(RecTrigger::Current, &clients_v, &pucks_v);
+        let source_hint = self
+            .streams
+            .get(canonical)
+            .map(|s| s.source.clone());
+        let route = match source_hint {
+            Some(ref src) => self.recording_route_for_source(src, RecTrigger::Current),
+            None => {
+                let clients_v = self.route_clients();
+                let pucks_v = self.route_pucks();
+                self.routing.recording_route(RecTrigger::Current, &clients_v, &pucks_v)
+            }
+        };
         let capacity = self.recording_capacity_samples();
         let (
             buffer,
@@ -2628,14 +2831,20 @@ impl Engine {
             .get(&rec.stream_canonical)
             .and_then(|s| s.live.as_ref())
             .map(|live| {
-                let words: Vec<crate::db::WordRecord> = live
+                let mut merged: Vec<&crate::audio::commands::TimedWord> = live
                     .live_words
                     .iter()
+                    .chain(live.partial_words.iter())
                     .filter(|w| {
                         w.start_sample >= rec.record_start_sample
                             && w.end_sample <= actual_end
                             && w.end_sample > w.start_sample
                     })
+                    .collect();
+                merged.sort_by_key(|w| (w.start_sample, w.end_sample));
+                merged.dedup_by(|a, b| a.start_sample == b.start_sample && a.text == b.text);
+                let words: Vec<crate::db::WordRecord> = merged
+                    .into_iter()
                     .map(|w| crate::db::WordRecord {
                         text: w.text.clone(),
                         start_ms: (w.start_sample - rec.record_start_sample) / 16,
@@ -2700,8 +2909,18 @@ impl Engine {
         else {
             return;
         };
-        self.command_stop_deadline_clock = None;
+        if self.command_stop_deadline_prompt.as_deref() == Some(meta.prompt_id.as_str()) {
+            self.command_stop_deadline_clock = None;
+            self.command_stop_deadline_prompt = None;
+        }
         let _ = self.command_fsm.handle(&CommandEvent::FinalizeStarted);
+        if let Some(sm) = self.streams.get_mut(&meta.stream_canonical)
+            && let Some(live) = sm.live.as_mut()
+        {
+            live.cmd_cursor_sample = live.cmd_cursor_sample.max(meta.record_end_sample);
+            live.matcher.reset();
+            live.start_floor_idx = live.live_words.len();
+        }
         let stream_canonical = meta.stream_canonical.clone();
         self.finalizing.insert(meta.prompt_id.clone(), meta.clone());
         let cfg = self.cfg.clone();
@@ -2752,6 +2971,7 @@ impl Engine {
 
     async fn cancel_active(&mut self, error_code: &str, now_w: u64) {
         self.command_stop_deadline_clock = None;
+        self.command_stop_deadline_prompt = None;
         let _ = self.command_fsm.handle(&CommandEvent::Cancel);
         let Some(rec) = self.active_recording.take() else {
             return;
@@ -2956,7 +3176,6 @@ impl Engine {
                 && rec.stream_canonical == cid
             {
                 if rms > 0.004 {
-                    rec.last_speech_clock_ms = now_c;
                     rec.last_speech_sample = Some(fp.pos + sample_len);
                 }
                 if gap > 0 {
@@ -3012,10 +3231,7 @@ impl Engine {
             if muted {
                 return;
             }
-            if power == PowerSource::Usb {
-                // USB puck button never starts/affects recording
-                return;
-            }
+            let _ = power;
         }
         let canonical = self
             .streams
@@ -3057,7 +3273,22 @@ impl Engine {
                 }
             }
             ButtonAction::Down => {
-                if self.active_recording.is_none() {
+                let is_override_here = self
+                    .active_recording
+                    .as_ref()
+                    .map(|r| r.stream_canonical == cid && r.started_by == StartedBy::ButtonOverride)
+                    .unwrap_or(false);
+                if is_override_here {
+                    let trigger_up = self
+                        .streams
+                        .get(&cid)
+                        .map(|s| s.timeline.last_pos_end())
+                        .unwrap_or(0);
+                    let end = trigger_up + self.cfg.dictation.tail_grace_ms * 16;
+                    if let Some(rec) = self.active_recording.as_mut() {
+                        rec.pending_end_sample = Some(end);
+                    }
+                } else if self.active_recording.is_none() {
                     if let Err(err) = self.start_override(&cid, payload.press_id, now_c, now_w) {
                         self.send_error_to_source(&source, &err);
                     } else {
@@ -3066,6 +3297,9 @@ impl Engine {
                 }
             }
             ButtonAction::Up => {
+                if payload.gesture == Some(voiceinput_protocol::msg::ButtonGesture::Toggle) {
+                    return;
+                }
                 let matches = self
                     .active_recording
                     .as_ref()
@@ -3212,11 +3446,19 @@ impl Engine {
 
     async fn handle_battery(&mut self, device_id: String, battery: BatteryState) {
         let now_w = now_ms();
+        let now_c = self.clock_ms();
+        let mut power_changed = false;
         if let Some(p) = self.pucks.get_mut(&device_id) {
             p.battery_percent = Some(battery.percent);
             p.charging = battery.charging;
             p.voltage_mv = battery.voltage_mv;
             p.last_seen_ms = now_w;
+            if let Some(ps) = battery.power_source
+                && p.power_source != ps
+            {
+                p.power_source = ps;
+                power_changed = true;
+            }
         }
         let key = SourceKey {
             kind: SourceKind::Puck,
@@ -3224,6 +3466,11 @@ impl Engine {
         };
         self.source_unavailable_until.remove(&key);
         self.capture_cooldown_until.remove(&key);
+        if power_changed {
+            self.recompute_routing(now_c);
+            self.reconcile_capture(now_c);
+            self.broadcast_state();
+        }
     }
 
     async fn handle_zone_set(&mut self, device_id: String, payload: ZoneSetPayload) {
@@ -3424,9 +3671,12 @@ impl Engine {
     }
 
     async fn handle_finalize_done(&mut self, done: FinalizeDone) {
-        let _ = self.command_fsm.handle(&CommandEvent::FinalizeDone);
-        self.command_stop_deadline_clock = None;
         let FinalizeDone { meta, outcome } = done;
+        let _ = self.command_fsm.handle(&CommandEvent::FinalizeDone);
+        if self.command_stop_deadline_prompt.as_deref() == Some(meta.prompt_id.as_str()) {
+            self.command_stop_deadline_clock = None;
+            self.command_stop_deadline_prompt = None;
+        }
         let now_w = now_ms();
         let now_c = self.clock_ms();
         self.finalizing.remove(&meta.prompt_id);
@@ -3639,6 +3889,7 @@ impl Engine {
                 .unwrap_or(false)
         {
             self.command_stop_deadline_clock = None;
+            self.command_stop_deadline_prompt = None;
             tracing::info!("commands auto-enter grace elapsed; finalize without enter");
             let effect = self.command_fsm.handle(&CommandEvent::StopGraceElapsed);
             if let Some(CommandEffect::Finalize { phrase, auto_enter }) = effect {
@@ -3678,6 +3929,37 @@ impl Engine {
                 self.capture_cooldown_until.insert(s.source, now_c + 2000);
             }
         }
+        let watchdog_ms = self.cfg.audio.max_stream_gap_ms.max(1500);
+        let stale_streams: Vec<String> = self
+            .streams
+            .iter()
+            .filter(|(cid, s)| {
+                s.connected
+                    && self
+                        .active_recording
+                        .as_ref()
+                        .map(|r| &r.stream_canonical == *cid)
+                        .unwrap_or(false)
+                    && now_c.saturating_sub(s.last_frame_clock_ms) > watchdog_ms
+            })
+            .map(|(cid, _)| cid.clone())
+            .collect();
+        for cid in stale_streams {
+            let end = self
+                .active_recording
+                .as_ref()
+                .map(|r| r.buffer.end_pos())
+                .unwrap_or(0);
+            let _ = cid;
+            self.begin_finalize(
+                Some(("source_lost".into(), "audio frame watchdog expired".into())),
+                true,
+                end,
+                vec!["source_lost".into(), "frame_watchdog".into()],
+                now_c,
+                now_w,
+            );
+        }
         // active recording deadlines
         let mut finalize_now: Option<FinalizeAction> = None;
         let max_prompt_samples = self.cfg.dictation.max_prompt_ms * 16;
@@ -3709,7 +3991,8 @@ impl Engine {
                 if last_pos >= end {
                     finalize_now = Some((None, false, end, Vec::new()));
                 }
-            } else if rec.started_by == StartedBy::Commands
+            } else if !rec.source_lost
+                && rec.started_by == StartedBy::Commands
                 && now_c.saturating_sub(rec.last_speech_clock_ms)
                     >= self.cfg.dictation.auto_stop_on_silence_ms
             {
@@ -3725,7 +4008,8 @@ impl Engine {
                     .max(rec.record_start_sample + 1600)
                     .min(rec.buffer.end_pos());
                 finalize_now = Some((None, false, end, vec!["auto_stop_silence".into()]));
-            } else if rec.buffer.end_pos().saturating_sub(rec.record_start_sample)
+            } else if !rec.source_lost
+                && rec.buffer.end_pos().saturating_sub(rec.record_start_sample)
                 >= max_prompt_samples
             {
                 let end = rec
@@ -3853,6 +4137,8 @@ impl Engine {
                 r.prompt_id.clone(),
                 r.target_client_id.clone(),
                 r.language.clone(),
+                r.start_phrase_span,
+                r.stop_phrase_span,
             )
         });
         let puck_muted = self
@@ -3889,6 +4175,13 @@ impl Engine {
                 return actions;
             }
             let is_commands = stream.activation == Activation::Commands && !stream.passive_button;
+            if live.last_session_base != Some(session_base) {
+                if live.last_session_base.is_some() && !live.partial_words.is_empty() {
+                    let mut moved = std::mem::take(&mut live.partial_words);
+                    live.live_words.append(&mut moved);
+                }
+                live.last_session_base = Some(session_base);
+            }
             match ev {
                 AsrEvent::Partial {
                     open,
@@ -3950,17 +4243,21 @@ impl Engine {
                     }
                     if self.cfg.dictation.preview_enabled
                         && nonempty
-                        && let Some((act_canon, _, _, _, _, _, _)) = &active_info
+                        && let Some((act_canon, _, _, _, _, _, _, _, _)) = &active_info
                         && act_canon == canonical
                         && now_c.saturating_sub(live.last_preview_clock_ms) >= 200
                     {
                         live.last_preview_clock_ms = now_c;
                         let mut pwords: Vec<TimedWord> = Vec::new();
                         let mut commands_mode = false;
-                        if let Some((act_canon, started_by, _, rec_start, _, _, _)) = &active_info
+                        let mut start_span_v: Option<(u64, u64)> = None;
+                        let mut stop_span_v: Option<(u64, u64)> = None;
+                        if let Some((act_canon, started_by, _, rec_start, _, _, _, start_span, stop_span)) = &active_info
                             && act_canon == canonical
                         {
                             commands_mode = *started_by == StartedBy::Commands;
+                            start_span_v = *start_span;
+                            stop_span_v = *stop_span;
                             // Use words after the recording start sample (not array indices):
                             // cumulative live snapshots keep old command words and previous
                             // dictations, which must not leak into the current preview.
@@ -3991,12 +4288,16 @@ impl Engine {
                                 .map(|w| w.text.as_str())
                                 .collect::<Vec<_>>()
                                 .join(" ");
-                            let span = commands_mode.then_some((0, 1));
+                            let span_ms = |sp: Option<(u64, u64)>| {
+                                sp.map(|(a, b)| (a / 16, b / 16))
+                            };
+                            let s_span = if commands_mode { span_ms(start_span_v) } else { None };
+                            let e_span = if commands_mode { span_ms(stop_span_v) } else { None };
                             let (clean, _) = crate::engine::finalize::clean_final_words(
                                 &raw,
                                 &asr_words,
-                                &span,
-                                &span,
+                                &s_span,
+                                &e_span,
                                 &self.cfg.dictation.commands,
                                 &self.cfg.dictation.all_stop_phrases(),
                                 self.cfg.dictation.command_fuzzy_max_distance,
@@ -4084,14 +4385,18 @@ impl Engine {
             && let Some(rec) = self.active_recording.as_mut()
             && rec.stream_canonical == canonical
         {
+            let advanced = rec.last_speech_sample.map_or(true, |cur| end_sample > cur);
             rec.last_speech_sample = Some(
                 rec.last_speech_sample
                     .map_or(end_sample, |current| current.max(end_sample)),
             );
+            if advanced {
+                rec.last_speech_clock_ms = now_c;
+            }
         }
         let source_key = self.streams.get(canonical).map(|s| s.source.clone());
         if let Some(text) = preview_text
-            && let Some((act_canon, _, _, _, pid, target, lang)) = &active_info
+            && let Some((act_canon, _, _, _, pid, target, lang, _, _)) = &active_info
             && act_canon == canonical
         {
             actions.push(AsrAction::Preview {
@@ -4136,7 +4441,12 @@ impl Engine {
             end_sample = phrase.end_sample,
             "commands stop finalized"
         );
-        self.command_stop_deadline_clock = None;
+        if self.command_stop_deadline_prompt.as_deref()
+            == self.active_recording.as_ref().map(|r| r.prompt_id.as_str())
+        {
+            self.command_stop_deadline_clock = None;
+            self.command_stop_deadline_prompt = None;
+        }
         let end_guard = self.cfg.dictation.end_guard_ms as u64 * 16;
         let raw_end = phrase.start_sample.saturating_sub(end_guard);
         let mut end_opt = None;
@@ -4166,6 +4476,9 @@ impl Engine {
                     prompt_id,
                     text,
                     language,
+                    revision: None,
+                    stable_chars: None,
+                    stable_words: None,
                 };
                 let e = env("preview", &payload);
                 if let Some(tid) = target_client_id {
@@ -4247,6 +4560,10 @@ impl Engine {
                             "commands short stop; waiting auto-enter suffix"
                         );
                         self.command_stop_deadline_clock = Some(deadline);
+                        self.command_stop_deadline_prompt = self
+                            .active_recording
+                            .as_ref()
+                            .map(|r| r.prompt_id.clone());
                     }
                     Some(CommandEffect::Finalize { phrase, auto_enter }) => {
                         self.finalize_commands_stop(&phrase, auto_enter, now_c, now_w);
@@ -4394,8 +4711,38 @@ impl Engine {
         FinalizeDone { meta, outcome }
     }
 
-    async fn handle_shutdown(&mut self) {
+    async fn handle_shutdown(&mut self, rx: &mut mpsc::Receiver<EngineCmd>) {
         self.finalize_active_for_shutdown().await;
+        // HUB-5: drain background finalizations for up to 2 s before closing sockets.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !self.finalizing.is_empty() && tokio::time::Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(EngineCmd::FinalizeDone(done)) => self.handle_finalize_done(*done).await,
+                Ok(EngineCmd::Tick) => self.handle_tick().await,
+                Ok(_) => {}
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Err(_) => break,
+            }
+        }
+        // ENG-04: remaining finalizations are completed synchronously with live fallback.
+        let remaining: Vec<FinalizingMeta> = self.finalizing.drain().map(|(_, m)| m).collect();
+        for meta in remaining {
+            let done = finalize::finalize_task(
+                self.cfg.clone(),
+                self.db.clone(),
+                self.archive.clone(),
+                self.asr.clone(),
+                meta,
+                BufferSlice { mono: Vec::new(), stereo: None, actual_start: 0, actual_end: 0, truncated_start: false },
+                None,
+                vec!["shutdown_deferred".into()],
+                true,
+            )
+            .await;
+            self.handle_finalize_done(done).await;
+        }
         let mut to_stop: Vec<(SourceKey, String)> = Vec::new();
         for s in self.streams.values() {
             if s.activation == Activation::Commands && s.connected {
@@ -4490,6 +4837,18 @@ fn activation_str(a: Activation) -> &'static str {
         Activation::Commands => "commands",
         Activation::Button => "button",
         Activation::Hotkey => "hotkey",
+        Activation::Enrollment => "enrollment",
+        Activation::Unknown => "unknown",
+    }
+}
+
+fn hardware_wire(h: voiceinput_protocol::msg::HardwareKind) -> &'static str {
+    use voiceinput_protocol::msg::HardwareKind;
+    match h {
+        HardwareKind::Lcd185b => "lcd_1_85b",
+        HardwareKind::Amoled175c => "amoled_1_75c",
+        HardwareKind::Computer => "computer",
+        HardwareKind::Unknown => "unknown",
     }
 }
 
@@ -4522,9 +4881,129 @@ mod tests {
             prompt_id: NewId::generate().to_string(),
             text: "привет".into(),
             language: "ru".into(),
+            revision: None,
+            stable_chars: None,
+            stable_words: None,
         };
         let e = env("preview", &p);
         assert_eq!(e.typ, "preview");
         assert_eq!(e.v, PROTOCOL_VERSION);
     }
+}
+
+impl Engine {
+    pub async fn enroll_begin(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::EnrollBeginPayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "enroll not implemented yet"));
+    }
+    pub async fn enroll_finish(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::EnrollFinishPayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "enroll not implemented yet"));
+    }
+    pub async fn enroll_cancel(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::EnrollCancelPayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "enroll not implemented yet"));
+    }
+    pub async fn enroll_approve(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::EnrollApprovePayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "enroll not implemented yet"));
+    }
+    pub async fn biometric_test_begin(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::BiometricTestBeginPayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "biometric test not implemented yet"));
+    }
+    pub async fn select_target_puck(
+        &mut self,
+        source: SourceKey,
+        p: voiceinput_protocol::msg::SelectTargetPayload,
+    ) {
+        use voiceinput_protocol::msg::{SelectMode, SelectTargetPayload};
+        let payload = SelectTargetPayload { source: p.source.clone(), ..p };
+        if source.kind != SourceKind::Puck {
+            return;
+        }
+        if payload.mode != SelectMode::Explicit {
+            self.send_error_to_source(
+                &source,
+                &ProtocolError::bad_message("mode", "puck select_target requires explicit mode"),
+            );
+            return;
+        }
+        let Some(target) = payload.target_client_id.clone() else {
+            self.send_error_to_source(
+                &source,
+                &ProtocolError::bad_message("target_client_id", "target_client_id required"),
+            );
+            return;
+        };
+        if !self.clients.contains_key(&target) {
+            self.send_error_to_source(
+                &source,
+                &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownClient, "unknown client"),
+            );
+            return;
+        }
+        let Some(puck) = self.pucks.get_mut(&source.id) else {
+            return;
+        };
+        puck.selected_client_id = Some(target.clone());
+        self.devices_revision = self.devices_revision.wrapping_add(1).max(1);
+        let _ = self.db.set_puck_selected(&source.id, Some(&target), now_ms());
+        self.broadcast_devices_to_pucks();
+        // Q-04: explicit selection is a per-puck desire; it does not overwrite the global pin.
+        let _ = self.pucks.get(&source.id).map(|puck| puck.session_id.is_some());
+    }
+
+    fn apply_puck_selection(&self, source: &SourceKey, route: &mut RecordingRoute) {
+        if source.kind != SourceKind::Puck {
+            return;
+        }
+        let Some(sel) = self.pucks.get(&source.id).and_then(|p| p.selected_client_id.clone()) else {
+            return;
+        };
+        let Some(client) = self.clients.get(&sel) else {
+            return;
+        };
+        route.client_id = Some(sel);
+        route.zone = Some(client.zone.clone());
+        route.target_reason = if client.online { "puck_selected" } else { "puck_selected_offline" };
+    }
+
+    /// HUB-18: button one-shot prefers the selected online client, then an online client
+    /// in the puck zone, finally the selected offline client with an offline warning.
+    fn recording_route_for_source(&self, source: &SourceKey, trigger: RecTrigger<'_>) -> RecordingRoute {
+        let clients_v = self.route_clients();
+        let pucks_v = self.route_pucks();
+        let mut route = self.routing.recording_route(trigger, &clients_v, &pucks_v);
+        if source.kind == SourceKind::Puck {
+            if let Some(sel) = self.pucks.get(&source.id).and_then(|p| p.selected_client_id.clone()) {
+                if let Some(c) = self.clients.get(&sel) {
+                    if c.online {
+                        route.client_id = Some(sel);
+                        route.zone = Some(c.zone.clone());
+                        route.target_reason = "puck_selected";
+                        return route;
+                    }
+                }
+                let zone = self.pucks.get(&source.id).map(|p| p.zone.clone());
+                let online_in_zone = clients_v
+                    .iter()
+                    .find(|c| c.online && Some(c.zone.clone()) == zone);
+                if let Some(c) = online_in_zone {
+                    route.client_id = Some(c.id.clone());
+                    route.zone = Some(c.zone.clone());
+                    route.target_reason = "puck_zone_fallback";
+                    return route;
+                }
+                if let Some(c) = self.clients.get(&sel) {
+                    route.client_id = Some(sel);
+                    route.zone = Some(c.zone.clone());
+                    route.target_reason = "puck_selected_offline";
+                    return route;
+                }
+            }
+        }
+        route
+    }
+    pub async fn biometric_key(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricKeyPayload) {}
+    pub async fn biometric_read(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricReadPayload) {}
+    pub async fn biometric_key_deleted(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricKeyDeletedPayload) {}
+    pub async fn biometric_disabled(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricDisabledPayload) {}
+    pub async fn archive_storage_status(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::ArchiveStorageStatusPayload) {}
+    pub async fn archive_ack(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::ArchiveAckPayload) {}
 }

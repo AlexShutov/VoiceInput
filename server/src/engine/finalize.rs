@@ -69,31 +69,23 @@ pub async fn finalize_task(
         Ok(a) => Some(a),
         Err(e) => {
             warnings.push(format!("archive_error:{e}"));
-            tracing::warn!(prompt_id = %meta.prompt_id, error = %e, "archive write failed");
+            tracing::warn!(prompt_id = %meta.prompt_id, error = %e, "archive write failed; dumping tmp PCM and continuing ASR");
+            // HUB-7: keep the audio in audio/tmp/<id>/ so nothing is lost on archive failure.
+            let tmp_dir = archive.paths.tmp_dir.join(&meta.prompt_id);
+            if std::fs::create_dir_all(&tmp_dir).is_ok() {
+                let _ = crate::archive::wav::write_wav_f32_file(&tmp_dir.join("mono.wav"), 16_000, &slice.mono);
+                if let Some(st) = slice.stereo.as_deref() {
+                    let mut bytes = Vec::with_capacity(st.len() * 2);
+                    for s in st {
+                        bytes.extend_from_slice(&s.to_le_bytes());
+                    }
+                    let _ = std::fs::write(tmp_dir.join("stereo.pcm16"), bytes);
+                }
+            }
             None
         }
     };
-
-    if assets.is_none() {
-        let error = ErrorDetail::new("storage_error", "failed to write archive");
-        let _ = db.mark_prompt_failed(&meta.prompt_id, "storage_error", now_run);
-        let outcome = FinalizeOutcome {
-            status: PromptStatus::Failed,
-            transcript_id: None,
-            text: None,
-            language: meta.language.clone(),
-            duration_ms,
-            archived: false,
-            archive_upload_expected: false,
-            error: Some(error),
-            warnings,
-            delivery_provisional: DeliveryStatus::NotRequired,
-            ended_at_ms: now_run,
-        };
-        return FinalizeDone { meta, outcome };
-    }
-    let assets = assets.unwrap();
-    let archive_record = ArchiveRecord {
+    let archive_record: Option<ArchiveRecord> = assets.as_ref().map(|assets| ArchiveRecord {
         source: assets.archive.source.clone(),
         path_rel: assets.archive.path_rel.clone(),
         codec: assets.archive.codec.clone(),
@@ -103,8 +95,17 @@ pub async fn finalize_task(
         duration_ms: assets.archive.duration_ms,
         size_bytes: assets.archive.size_bytes,
         sha256: assets.archive.sha256.clone(),
-    };
-    let asr_audio_path = assets.asr_mono.as_ref().map(|m| m.path_rel.clone());
+    });
+    let asr_audio_path = assets
+        .as_ref()
+        .and_then(|a| a.asr_mono.as_ref())
+        .map(|m| m.path_rel.clone());
+    let archived_ok = archive_record.is_some();
+
+    // HUB-4/6: persist processing + archive paths before the (long) final ASR pass.
+    if let Err(e) = db.mark_prompt_processing(&meta.prompt_id, archive_record.as_ref(), asr_audio_path.as_deref(), now_run) {
+        tracing::error!(prompt_id = %meta.prompt_id, error = %e, "db processing write failed");
+    }
 
     // Final ASR pass with retries (skipped on graceful shutdown for a bounded 2 s finalize).
     let pcm: Arc<[f32]> = Arc::from(slice.mono.clone());
@@ -118,12 +119,11 @@ pub async fn finalize_task(
     };
     let mut final_result: Option<crate::asr::FileTranscript> = None;
     let mut last_err = String::new();
-    for attempt in 0..if skip_final_asr { 0 } else { 3 } {
-        let timeout_ms = cfg
-            .asr
-            .mlx_request_timeout_ms
-            .max(5_000)
-            .saturating_add(duration_ms.min(60_000));
+    // ENG-06: timeout per attempt is max(10s, duration/5), and a timeout falls back
+    // immediately instead of holding a finalization slot for many minutes.
+    let timeout_ms = (duration_ms / 5).max(10_000);
+    let max_attempts = if skip_final_asr { 0 } else { 3 };
+    for attempt in 0..max_attempts {
         let res = tokio::time::timeout(
             std::time::Duration::from_millis(timeout_ms),
             asr.transcribe_file(pcm.clone(), opts.clone()),
@@ -138,24 +138,48 @@ pub async fn finalize_task(
                 last_err = "empty transcript".into();
             }
             Ok(Err(e)) => {
-                last_err = e.message;
+                last_err = e.message.clone();
+                // ENG-05: MLX restarting refuses connections instantly; wait for readiness
+                // (bounded 60 s) before using up the retry budget.
+                if attempt + 1 < max_attempts && (last_err.contains("connect") || last_err.contains("refused") || last_err.contains("unavailable")) {
+                    let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    while std::time::Instant::now() < wait_until {
+                        if asr.ready().await {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                }
             }
             Err(_) => {
                 last_err = "asr timeout".into();
+                break;
             }
         }
-        if attempt < 2 {
+        if attempt + 1 < max_attempts {
             tokio::time::sleep(std::time::Duration::from_millis(300 * (attempt as u64 + 1))).await;
         }
     }
 
     let (text, words, transcript_source, status, error, transcript_id) = match final_result {
         Some(ft) => {
+            // Spans are stream samples; final ASR word times are relative to the
+            // record slice, so convert spans to slice-relative milliseconds (ENG-01).
+            let rel_ms = |sp: Option<(u64, u64)>| {
+                sp.map(|(a, b)| {
+                    (
+                        a.saturating_sub(meta.record_start_sample) / 16,
+                        b.saturating_sub(meta.record_start_sample) / 16,
+                    )
+                })
+            };
+            let start_span_ms = rel_ms(meta.start_phrase_span);
+            let stop_span_ms = rel_ms(meta.stop_phrase_span);
             let (cleaned_text, cleaned_words) = clean_final_words(
                 &ft.text,
                 &ft.words,
-                &meta.start_phrase_span,
-                &meta.stop_phrase_span,
+                &start_span_ms,
+                &stop_span_ms,
                 &cfg.dictation.commands,
                 &cfg.dictation.all_stop_phrases(),
                 cfg.dictation.command_fuzzy_max_distance,
@@ -226,8 +250,8 @@ pub async fn finalize_task(
                         String::new(),
                         Vec::new(),
                         "shutdown".to_string(),
-                        PromptStatus::Ready,
-                        pre_error.map(|(c, m)| ErrorDetail::new(c, m)),
+                        PromptStatus::Failed,
+                        Some(ErrorDetail::new("server_shutdown", "no live text at shutdown; retry from archive")),
                         None,
                     )
                 }
@@ -320,7 +344,7 @@ pub async fn finalize_task(
             DeliveryStatus::NoTarget => Some("no_target".into()),
             _ => None,
         },
-        archive: Some(archive_record),
+        archive: archive_record,
         archive_mismatch: false,
         asr_audio_path,
         asr_model: Some(asr.info().model_name),
@@ -331,9 +355,19 @@ pub async fn finalize_task(
         transcript,
         updated_at_ms: now_run,
     };
+    let mut db_finalize_failed = false;
     if let Err(e) = db.finalize_prompt(&finalize_write) {
-        tracing::error!(prompt_id = %meta.prompt_id, error = %e, "db finalize failed");
+        tracing::error!(prompt_id = %meta.prompt_id, error = %e, "db finalize failed; retrying once");
+        if let Err(e2) = db.finalize_prompt(&finalize_write) {
+            db_finalize_failed = true;
+            tracing::error!(prompt_id = %meta.prompt_id, error = %e2, "db finalize retry failed");
+            warnings.push("db_finalize_failed".into());
+        }
     }
+    let archive_upload_expected = status == PromptStatus::Ready
+        && meta.archive_upload_expected
+        && archived_ok
+        && !db_finalize_failed;
     let daily_text = if status == PromptStatus::Ready {
         Some(text.clone())
     } else {
@@ -364,8 +398,8 @@ pub async fn finalize_task(
         },
         language: meta.language.clone(),
         duration_ms,
-        archived: true,
-        archive_upload_expected: status == PromptStatus::Ready && meta.archive_upload_expected,
+        archived: archived_ok,
+        archive_upload_expected,
         error,
         warnings,
         delivery_provisional: delivery_status,
@@ -448,7 +482,19 @@ pub fn clean_final_words(
         }
     }
     let norm = |w: &Word| normalize_word(&w.text);
-    // strip leading start phrases (at most 2 repeats)
+    let overlaps = |w: &Word, span: Option<(u64, u64)>| -> bool {
+        let Some((s, e)) = span else { return true };
+        let ws = (w.start_s * 1000.0).round() as i64;
+        let we = (w.end_s * 1000.0).round() as i64;
+        let s = s as i64;
+        let e = e as i64;
+        let tol = 300i64;
+        we >= s - tol && ws <= e + tol
+    };
+    // ENG-02: strip leading start phrases only when a start command span exists
+    // (hotkey/button prompts keep command-like words as plain text).
+    let mut start_full_done = false;
+    if start_span.is_some() {
     for _ in 0..2 {
         let mut matched_len = 0usize;
         for phrase in &start_toks {
@@ -461,8 +507,12 @@ pub fn clean_final_words(
             break;
         }
         ws.drain(..matched_len);
+        start_full_done = true;
+    }
     }
     // strip trailing stop phrases
+    let mut stop_full_done = false;
+    if stop_span.is_some() {
     for _ in 0..2 {
         let mut matched_len = 0usize;
         for phrase in &stop_toks {
@@ -478,6 +528,8 @@ pub fn clean_final_words(
         }
         let new_len = ws.len() - matched_len;
         ws.truncate(new_len);
+        stop_full_done = true;
+    }
     }
     // In commands mode strip full activation/stop phrases wherever the ASR produced them
     // (after a missed stop/pause commands can appear at the start or in the middle of the
@@ -492,8 +544,14 @@ pub fn clean_final_words(
             for phrase in stop_toks.iter() {
                 if phrase.len() <= ws.len() {
                     for start_at in 0..=ws.len() - phrase.len() {
-                        if phrase_matches_at(&ws, start_at, phrase, fuzzy, &norm) {
+                        if phrase_matches_at(&ws, start_at, phrase, fuzzy, &norm)
+                            && (stop_span.is_none()
+                                || ws[start_at..start_at + phrase.len()]
+                                    .iter()
+                                    .any(|w| overlaps(w, *stop_span)))
+                        {
                             found = Some((start_at, phrase.len()));
+                            stop_full_done = true;
                             break;
                         }
                     }
@@ -512,7 +570,7 @@ pub fn clean_final_words(
     // trimmed boundary (e.g. "конец", "промпта" or truncated "конец про"). Strip those
     // partial leaks too; only when the command span is present so auto-stop prompts keep
     // legitimate edge words.
-    if start_span.is_some() {
+    if start_span.is_some() && !start_full_done {
         for _ in 0..2 {
             let mut matched_len = 0usize;
             for phrase in &start_toks {
@@ -539,7 +597,9 @@ pub fn clean_final_words(
                             if k == 1 { 4 } else { 2 },
                         )
                     });
-                    if prefix || suffix {
+                    if (prefix || suffix)
+                        && (0..k).any(|j| overlaps(&ws[j], *start_span))
+                    {
                         matched_len = matched_len.max(k);
                     }
                 }
@@ -550,7 +610,7 @@ pub fn clean_final_words(
             ws.drain(..matched_len);
         }
     }
-    if stop_span.is_some() {
+    if stop_span.is_some() && !stop_full_done {
         for _ in 0..2 {
             let mut matched_len = 0usize;
             for phrase in &stop_toks {
@@ -573,7 +633,9 @@ pub fn clean_final_words(
                             && stop_lasts
                                 .iter()
                                 .any(|l| partial_token_matches(l, &text_tok, fuzzy, 4));
-                        if first_match || last_match {
+                        if (first_match || last_match)
+                            && overlaps(&ws[tail_start], *stop_span)
+                        {
                             matched_len = matched_len.max(1);
                         }
                         continue;
@@ -588,7 +650,9 @@ pub fn clean_final_words(
                         let text_tok = norm(&ws[tail_start + j]);
                         partial_token_matches(&suffix_phrase[j], &text_tok, fuzzy, min_prefix)
                     });
-                    if prefix || suffix {
+                    if (prefix || suffix)
+                        && (tail_start..ws.len()).any(|j| overlaps(&ws[j], *stop_span))
+                    {
                         matched_len = matched_len.max(k);
                     }
                 }
@@ -858,4 +922,87 @@ mod tests {
         );
         assert_eq!(text2, "в сам промпта");
     }
+    fn wt(text: &str, start_ms: u64, end_ms: u64) -> Word {
+        Word {
+            text: text.into(),
+            start_s: start_ms as f32 / 1000.0,
+            end_s: end_ms as f32 / 1000.0,
+        }
+    }
+
+    fn line_words(sentence: &str, start_ms: u64, step_ms: u64) -> Vec<Word> {
+        sentence
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, w)| {
+                let s = start_ms + i as u64 * step_ms;
+                wt(w, s, s + step_ms - 10)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn eng01_partial_leak_respects_span_overlap_for_final_text() {
+        let starts = vec!["start prompt".to_string()];
+        let stops = vec!["end prompt".to_string(), "end prompt and enter".to_string()];
+        let cases = [
+            ("Start the server and run tests", &starts, &stops),
+            ("Prompt engineering is hard", &starts, &stops),
+            ("press tab and enter", &starts, &stops),
+            ("move it to the center", &starts, &stops),
+            ("generate three prompts", &starts, &stops),
+        ];
+        for (sentence, starts, stops) in cases {
+            // Command phrase span is far away (>300ms tolerance) from these ordinary words.
+            let words = line_words(sentence, 2000, 300);
+            let (text, cleaned) = clean_final_words(
+                sentence,
+                &words,
+                &Some((0, 400)),
+                &Some((0, 400)),
+                starts,
+                stops,
+                1,
+            );
+            assert_eq!(text, sentence, "sentence changed: {sentence}");
+            assert_eq!(cleaned.len(), words.len());
+        }
+    }
+
+    #[test]
+    fn eng01_no_partial_leak_after_full_phrase_removed() {
+        let starts = vec!["start prompt".to_string()];
+        let stops = vec!["end prompt".to_string()];
+        let mut words = line_words("start prompt", 0, 100);
+        let mut rest = line_words("Start the server", 250, 100);
+        words.append(&mut rest);
+        let (text, _) = clean_final_words(
+            "start prompt Start the server",
+            &words,
+            &Some((0, 200)),
+            &None,
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "Start the server");
+    }
+
+    #[test]
+    fn eng02_command_words_kept_for_hotkey_without_spans() {
+        let starts = vec!["start prompt".to_string()];
+        let stops = vec!["end prompt".to_string()];
+        let words = line_words("Say end prompt", 0, 200);
+        let (text, _) = clean_final_words(
+            "Say end prompt",
+            &words,
+            &None,
+            &None,
+            &starts,
+            &stops,
+            1,
+        );
+        assert_eq!(text, "Say end prompt");
+    }
+
 }

@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "battery",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "charging": false,
+    "percent": 86,
+    "power_source": "battery",
+    "voltage_mv": 3980
+  }
+}

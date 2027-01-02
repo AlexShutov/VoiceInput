@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "preview",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "language": "en",
+    "prompt_id": "0195c1a0-1111-7222-8333-444455556666",
+    "revision": 4,
+    "stable_chars": 8,
+    "stable_words": 2,
+    "text": "Open the file"
+  }
+}

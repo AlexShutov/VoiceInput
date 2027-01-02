@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "biometric.lock",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "mode": "enforcing",
+    "state": "active",
+    "voiceprint_id": "vp-1"
+  }
+}

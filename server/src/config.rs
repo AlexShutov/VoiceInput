@@ -19,10 +19,10 @@ fn default_pinned() -> String {
     "pinned".to_string()
 }
 fn default_ru() -> String {
-    "ru".to_string()
+    "en".to_string()
 }
 fn default_allowed_langs() -> Vec<String> {
-    vec!["ru".to_string()]
+    vec!["en".to_string()]
 }
 fn default_prompts_dir() -> String {
     String::new()
@@ -46,45 +46,22 @@ fn default_min_prompt() -> u64 {
     150
 }
 fn default_start_commands() -> Vec<String> {
-    [
-        "начало промпта",
-        "начало промта",
-        "начало промт",
-        "начало промпт",
-        "начала промпта",
-        "начала промта",
-        "начала промт",
-        "начала промпт",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    ["start prompt", "start prompt please"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 fn default_stop_commands() -> Vec<String> {
-    [
-        "конец промпта",
-        "конец промта",
-        "конец промт",
-        "конец промпт",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    ["end prompt", "stop prompt"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 fn default_auto_enter_commands() -> Vec<String> {
-    [
-        "конец промпта и ввод",
-        "конец промта и ввод",
-        "конец промт и ввод",
-        "конец промпт и ввод",
-        "конец промпта ввод",
-        "конец промта ввод",
-        "конец промт ввод",
-        "конец промпт ввод",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    ["end prompt and enter", "stop prompt and enter"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 fn default_auto_enter_grace() -> u64 {
     800

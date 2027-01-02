@@ -466,6 +466,11 @@ async fn handle_client_text(ctx: &mut ConnCtx, raw: &str) -> bool {
             ctx.consecutive_bad = 0;
             app.engine.audio_begin(source, p).await;
         }
+        ClientToServer::EnrollBegin(p) => app.engine.enroll_begin(source.clone(), p).await,
+        ClientToServer::EnrollFinish(p) => app.engine.enroll_finish(source.clone(), p).await,
+        ClientToServer::EnrollCancel(p) => app.engine.enroll_cancel(source.clone(), p).await,
+        ClientToServer::EnrollApprove(p) => app.engine.enroll_approve(source.clone(), p).await,
+        ClientToServer::BiometricTestBegin(p) => app.engine.biometric_test_begin(source.clone(), p).await,
         ClientToServer::AudioEnd(p) => {
             if ctx
                 .current_stream
@@ -783,6 +788,18 @@ async fn handle_puck_text(ctx: &mut ConnCtx, raw: &str) -> bool {
             ctx.consecutive_bad = 0;
             app.engine.audio_begin(source, p).await;
         }
+        PuckToServer::SelectTarget(p) => app.engine.select_target_puck(source.clone(), p).await,
+        PuckToServer::EnrollBegin(p) => app.engine.enroll_begin(source.clone(), p).await,
+        PuckToServer::EnrollFinish(p) => app.engine.enroll_finish(source.clone(), p).await,
+        PuckToServer::EnrollCancel(p) => app.engine.enroll_cancel(source.clone(), p).await,
+        PuckToServer::BiometricTestBegin(p) => app.engine.biometric_test_begin(source.clone(), p).await,
+        PuckToServer::BiometricKey(p) => app.engine.biometric_key(source.clone(), p).await,
+        PuckToServer::BiometricRead(p) => app.engine.biometric_read(source.clone(), p).await,
+        PuckToServer::BiometricKeyDeleted(p) => app.engine.biometric_key_deleted(source.clone(), p).await,
+        PuckToServer::BiometricDisabled(p) => app.engine.biometric_disabled(source.clone(), p).await,
+        PuckToServer::ArchiveStorageStatus(p) => app.engine.archive_storage_status(source.clone(), p).await,
+        PuckToServer::ArchiveAck(p) => app.engine.archive_ack(source.clone(), p).await,
+        PuckToServer::ArchiveCleared(_p) => {}
         PuckToServer::AudioEnd(p) => {
             if ctx
                 .current_stream

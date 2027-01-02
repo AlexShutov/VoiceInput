@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "state",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "activation": null,
+    "finalizing": 0,
+    "language": "en",
+    "prompt_id": null,
+    "source_id": "puck-01",
+    "source_kind": "puck",
+    "source_lost": null,
+    "state": "listening",
+    "target_client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+    "zone": "mac"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "enroll.text",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "revision": 1,
+    "session_id": "0195c1c2-1111-7222-8333-444455556666",
+    "text": "One two three",
+    "words": [
+      "One",
+      "two",
+      "three"
+    ]
+  }
+}

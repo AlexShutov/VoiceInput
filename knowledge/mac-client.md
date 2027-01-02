@@ -66,3 +66,9 @@
 - **Продолжение диктовки после Enter (2027-01-02)**: раньше `LivePreviewState.submitted` навсегда глушил preview и финал для промпта; при продолжении речи после отправки сообщения поле переставало обновляться (инцидент 21:30 UTC: 5-минутный промпт, 5000 символов потеряны в поле). Теперь хранится `sent_chars`/`last_target`; preview и финал печатают только суффикс после отправленной части; повторный Enter сдвигает границу; тест `submitted_preview_continues_after_enter_and_strips_sent_prefix`.
 
 - **Voice Lock / архив (план, не реализовано; клиент — после сервера, до шайбы):** вкладка Voice Lock (телепромптер привязки с переиспользуемым reducer, тест, per-device удаление голоса этого Mac, отключение замка; локального инференса нет), папка `biometric/` только бэкап `voiceprint.json`; этап B5, затем U1 редизайн настроек; **Gate G-Mac** — замок end-to-end на микрофоне Mac до работ по шайбе; архивный upload исходного качества остаётся как есть — сервер по стратегии `mac_local` (по умолчанию, полный архив на Mac) или `puck_card` (LCD-шайба с готовой TF и включённым хранением) решает хранение/очистку; UI архив-панели показывает режим/доступность карты, диалог «Включить хранение архива на шайбе?» при переходе capability false→true и предупреждение fallback; у AMOLED-шайбы строка «нет слота карты» недоступна. Детали — `Biometric log/{02_plan,04_puck_variants_and_archive_strategy}.md`.
+
+## Обновление 2027-01-02 (фоновая реализация)
+
+- MAC-01/02: состояние превью по слотам prompt_id (active/held), B ждёт финала A, новый промпт с пустого inserted, сбросы без Backspace (disconnect/wake/focus loss/terminal), focus_pid/время в слоте; тесты simulate покрывают A B и zero-backspace.
+- MAC-E1: RawChunk.open_generation, discard старых чанков, stream.pause() перед drop в close_raw/test_microphone, cpal 0.16.0.
+- Остальное из ревью Mac (UI Voice Lock/Archive, minor-список, ряд доработок хоткея/инъекции) — открыто.
