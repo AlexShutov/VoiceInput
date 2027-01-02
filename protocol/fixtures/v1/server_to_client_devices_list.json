@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "type": "devices.list",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "devices": [
+      {
+        "client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+        "last_seen_ms": 1767225600100,
+        "name": "MacBook Pro Alex",
+        "online": true,
+        "os": "macos",
+        "zone": "mac"
+      },
+      {
+        "client_id": "8d1b2f63-9f1d-4b62-ae77-1a5d2dac2b21",
+        "last_seen_ms": 1767225540100,
+        "name": "Office PC",
+        "online": false,
+        "os": "windows",
+        "zone": "win"
+      }
+    ],
+    "revision": 7,
+    "session_id": "srv-ws-puck-0001"
+  }
+}

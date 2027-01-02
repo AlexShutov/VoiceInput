@@ -99,11 +99,30 @@ pub fn is_valid_zone(s: &str) -> bool {
     (2..=16).contains(&len) && s.bytes().all(|b| b.is_ascii_lowercase())
 }
 
+/// Language tag format only (BCP-47-like, e.g. en, ru, uk, pt-BR).
+/// The allowed set is validated by the hub against config (`allowed_languages`).
 pub fn is_valid_language(s: &str) -> bool {
-    matches!(s, "ru" | "en" | "uk")
+    if !(2..=16).contains(&s.len()) {
+        return false;
+    }
+    let mut parts = s.split('-');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if !(2..=3).contains(&first.len()) || !first.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    parts.all(|p| {
+        (2..=8).contains(&p.len())
+            && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && p.bytes()
+                .next()
+                .map(|b| b.is_ascii_alphanumeric())
+                .unwrap_or(false)
+    })
 }
 
-/// Client-allowed languages in v1.
+/// Format validation used by the crate; value validation belongs to the hub.
 pub fn client_language_allowed(s: &str) -> bool {
-    matches!(s, "ru" | "en")
+    is_valid_language(s)
 }

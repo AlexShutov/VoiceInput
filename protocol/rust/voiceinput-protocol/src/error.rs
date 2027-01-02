@@ -41,6 +41,11 @@ pub enum ErrorCode {
     RateLimited,
     ServerShutdown,
     InternalError,
+    UnknownClient,
+    EnrollFailed,
+    PuckOffline,
+    #[serde(other)]
+    Unknown,
 }
 
 impl ErrorCode {
@@ -82,6 +87,10 @@ impl ErrorCode {
             ErrorCode::RateLimited => "rate_limited",
             ErrorCode::ServerShutdown => "server_shutdown",
             ErrorCode::InternalError => "internal_error",
+            ErrorCode::UnknownClient => "unknown_client",
+            ErrorCode::EnrollFailed => "enroll_failed",
+            ErrorCode::PuckOffline => "puck_offline",
+            ErrorCode::Unknown => "unknown",
         }
     }
 
@@ -104,6 +113,8 @@ impl ErrorCode {
             ErrorCode::StorageError => 507,
             ErrorCode::TargetOffline => 409,
             ErrorCode::ServerShutdown => 503,
+            ErrorCode::UnknownClient => 404,
+            ErrorCode::EnrollFailed | ErrorCode::PuckOffline => 409,
             _ => 500,
         }
     }

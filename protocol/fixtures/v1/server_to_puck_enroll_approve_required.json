@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "enroll.approve_required",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "deadline_ms": 60000,
+    "reason": "check_failed",
+    "session_id": "0195c1c2-1111-7222-8333-444455556666"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "button",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "action": "down",
+    "hold_ms": null,
+    "press_id": 1
+  }
+}

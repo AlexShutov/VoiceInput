@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "type": "archive.storage.status",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "archive_storage": {
+      "card_id": "card-1",
+      "enabled": true,
+      "epoch": 2,
+      "free_bytes": 1000000,
+      "has_slot": true,
+      "mode": "puck_card",
+      "supported": true,
+      "total_bytes": 16000000000
+    },
+    "device_id": "puck-01"
+  }
+}

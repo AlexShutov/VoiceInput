@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "audio.begin",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "activation": "hotkey",
+    "channels": 1,
+    "frame_ms": 20,
+    "input_device": {
+      "id": "coreaudio:builtin-mic",
+      "name": "MacBook Pro Microphone",
+      "transport": "built_in"
+    },
+    "language_hint": "en",
+    "pre_roll_ms": 0,
+    "resume_of_stream_id": null,
+    "sample_rate": 16000,
+    "started_reason": "hotkey",
+    "stream_id": "a1b2c3d4-1111-4222-8333-444455556666"
+  }
+}

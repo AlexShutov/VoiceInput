@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "zone.set",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "source": "legacy",
+    "zone": "mac"
+  }
+}

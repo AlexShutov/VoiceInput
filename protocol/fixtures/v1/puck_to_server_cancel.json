@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "cancel",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "prompt_id": null
+  }
+}

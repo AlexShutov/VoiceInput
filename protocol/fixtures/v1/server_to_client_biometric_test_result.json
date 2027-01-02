@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "biometric.test.result",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "purpose": "check",
+    "score": 0.41,
+    "session_id": "0195c1c2-1111-7222-8333-444455556666",
+    "status": "score_low",
+    "threshold": 0.65,
+    "voiceprint_id": "vp-1"
+  }
+}

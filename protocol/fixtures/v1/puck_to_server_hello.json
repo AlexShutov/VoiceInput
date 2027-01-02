@@ -1,0 +1,55 @@
+{
+  "v": 1,
+  "type": "hello",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "activation_caps": [
+      "button",
+      "commands"
+    ],
+    "archive_enabled": false,
+    "archive_revision": 1,
+    "archive_storage": {
+      "enabled": false,
+      "epoch": 1,
+      "has_slot": true,
+      "mode": "mac_local",
+      "supported": true
+    },
+    "awake_reason": "button",
+    "battery": {
+      "charging": true,
+      "percent": 87,
+      "power_source": "usb",
+      "voltage_mv": 4020
+    },
+    "boot_id": "0b6f0c34-1111-4222-8333-444455556666",
+    "capabilities": {
+      "biometric": true,
+      "ble": true,
+      "has_slot": true,
+      "imu_wake": true,
+      "mic_channels": 2,
+      "screen": true,
+      "stereo": true,
+      "touch": true
+    },
+    "device_id": "puck-01",
+    "fw_version": "0.1.0",
+    "hardware": "lcd_1_85b",
+    "language": "en",
+    "lock_enabled": true,
+    "lock_revision": 1,
+    "muted": false,
+    "muted_changed_at_ms": 1767225595100,
+    "muted_revision": 2,
+    "name": "Puck Desk",
+    "power_source": "usb",
+    "power_state": "active",
+    "preferences": {
+      "voice_commands": false
+    },
+    "selected_client_id": "7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+    "zone": "mac"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "preferences.set",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "voice_commands": true
+  }
+}

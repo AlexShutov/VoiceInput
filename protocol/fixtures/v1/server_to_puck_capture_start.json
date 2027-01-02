@@ -6,7 +6,7 @@
     "activation": "commands",
     "channels": 2,
     "frame_ms": 20,
-    "language": "ru",
+    "language": "en",
     "pre_roll_ms": 1000,
     "sample_rate": 16000,
     "stream_id": "a1b2c3d4-1111-4222-8333-444455556666"

@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "archive.pending",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "delivery_id": "dlv-1",
+    "path": "2026-01-01/120000_test.flac",
+    "prompt_id": "0195c1a0-1111-7222-8333-444455556666",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "size": 57834
+  }
+}

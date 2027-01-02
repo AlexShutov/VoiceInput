@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "button",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "action": "up",
+    "gesture": "toggle",
+    "hold_ms": 120,
+    "press_id": 1
+  }
+}

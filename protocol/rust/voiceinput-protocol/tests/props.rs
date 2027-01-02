@@ -86,6 +86,8 @@ proptest! {
             pre_roll_ms: pre_roll,
             resume_of_stream_id: None,
             language_hint: Some("ru".into()),
+            input_device: None,
+            session_id: None,
         };
         let expected_ok = matches!(channels, 1 | 2)
             && rate == SAMPLE_RATE_HZ

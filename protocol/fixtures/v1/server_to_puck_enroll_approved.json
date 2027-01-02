@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "enroll.approved",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "approved": true,
+    "session_id": "0195c1c2-1111-7222-8333-444455556666"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "archive.storage.set",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "enabled": true,
+    "revision": 5
+  }
+}

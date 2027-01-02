@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "biometric.key.deleted",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "ok": true,
+    "voiceprint_id": "vp-1"
+  }
+}

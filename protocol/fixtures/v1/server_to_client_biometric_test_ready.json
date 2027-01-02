@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "biometric.test.ready",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "can_finish": false,
+    "hint": "Read the phrase",
+    "min_speech_ms": 5000,
+    "purpose": "check",
+    "session_id": "0195c1c2-1111-7222-8333-444455556666"
+  }
+}

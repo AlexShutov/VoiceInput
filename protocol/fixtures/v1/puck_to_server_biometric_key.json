@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "biometric.key",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "device_id": "puck-01",
+    "present": true,
+    "voiceprint": {
+      "checksum_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "payload": "{\"voiceprint_id\":\"vp-1\"}",
+      "purpose": "enrollment",
+      "schema": "voiceinput.voiceprint.v1"
+    }
+  }
+}

@@ -1,126 +1,139 @@
-use serde_json::Value;
-use voiceinput_protocol::msg::{PuckToServer, ServerToClient, ServerToPuck, parse_envelope_str};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use voiceinput_protocol::msg::{
+    ClientToServer, PuckToServer, ServerToClient, ServerToPuck, decode_client_to_server,
+    encode_client_to_server, parse_envelope_str,
+};
 
-fn roundtrip_server_to_puck(name: &str, raw: &str) {
-    let env = parse_envelope_str(raw).expect("valid envelope");
-    let msg = ServerToPuck::decode(&env).expect("decode server->puck");
-    let re = msg
-        .encode(env.request_id.clone(), env.ts_ms)
-        .expect("encode");
-    let original = serde_json::to_value(&env).unwrap();
-    let encoded = serde_json::to_value(&re).unwrap();
-    assert_eq!(encoded, original, "fixture {name} drifted from codec");
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v1")
 }
 
-fn roundtrip_puck(name: &str, raw: &str) {
-    let env = parse_envelope_str(raw).expect("valid envelope");
-    let msg = PuckToServer::decode(&env).expect("decode puck->server");
-    let re = msg
-        .encode(env.request_id.clone(), env.ts_ms)
-        .expect("encode");
-    assert_eq!(
-        serde_json::to_value(&re).unwrap(),
-        serde_json::to_value(&env).unwrap(),
-        "fixture {name} drifted from codec"
-    );
-}
-
-#[test]
-fn server_to_puck_fixtures_match_codec() {
-    let fixtures = [
-        (
-            "hello_ok",
-            include_str!("../../../fixtures/v1/server_to_puck_hello_ok.json"),
-        ),
-        (
-            "target",
-            include_str!("../../../fixtures/v1/server_to_puck_target.json"),
-        ),
-        (
-            "state",
-            include_str!("../../../fixtures/v1/server_to_puck_state.json"),
-        ),
-        (
-            "recording_started",
-            include_str!("../../../fixtures/v1/server_to_puck_recording_started.json"),
-        ),
-        (
-            "recording_finalized",
-            include_str!("../../../fixtures/v1/server_to_puck_recording_finalized.json"),
-        ),
-        (
-            "preview",
-            include_str!("../../../fixtures/v1/server_to_puck_preview.json"),
-        ),
-        (
-            "capture_start",
-            include_str!("../../../fixtures/v1/server_to_puck_capture_start.json"),
-        ),
-        (
-            "capture_stop",
-            include_str!("../../../fixtures/v1/server_to_puck_capture_stop.json"),
-        ),
-        (
-            "zone_updated",
-            include_str!("../../../fixtures/v1/server_to_puck_zone_updated.json"),
-        ),
-        (
-            "language",
-            include_str!("../../../fixtures/v1/server_to_puck_language.json"),
-        ),
-        (
-            "config",
-            include_str!("../../../fixtures/v1/server_to_puck_config.json"),
-        ),
-        (
-            "error",
-            include_str!("../../../fixtures/v1/server_to_puck_error.json"),
-        ),
-        (
-            "pong",
-            include_str!("../../../fixtures/v1/server_to_puck_pong.json"),
-        ),
-    ];
-    for (name, raw) in fixtures {
-        roundtrip_server_to_puck(name, raw);
+fn roundtrip(prefix: &str) -> BTreeSet<String> {
+    let dir = fixtures_dir();
+    let mut seen = BTreeSet::new();
+    let mut count = 0usize;
+    for entry in fs::read_dir(&dir).expect("read fixtures dir") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if !name.starts_with(prefix) || !name.ends_with(".json") {
+            continue;
+        }
+        let raw = fs::read_to_string(&path).expect("read fixture");
+        let env = parse_envelope_str(&raw).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let original = serde_json::to_value(&env).unwrap();
+        let typ;
+        let encoded = match prefix {
+            "server_to_puck_" => {
+                let msg = ServerToPuck::decode(&env)
+                    .unwrap_or_else(|e| panic!("{name}: decode s->p failed: {e}"));
+                typ = msg.type_name().to_string();
+                msg.encode(env.request_id.clone(), env.ts_ms)
+                    .expect("encode")
+            }
+            "server_to_client_" => {
+                let msg = ServerToClient::decode(&env)
+                    .unwrap_or_else(|e| panic!("{name}: decode s->c failed: {e}"));
+                typ = msg.type_name().to_string();
+                msg.encode(env.request_id.clone(), env.ts_ms)
+                    .expect("encode")
+            }
+            "puck_to_server_" => {
+                let msg = PuckToServer::decode(&env)
+                    .unwrap_or_else(|e| panic!("{name}: decode p->s failed: {e}"));
+                typ = msg.type_name().to_string();
+                msg.encode(env.request_id.clone(), env.ts_ms)
+                    .expect("encode")
+            }
+            "client_to_server_" => {
+                let msg = decode_client_to_server(&env)
+                    .unwrap_or_else(|e| panic!("{name}: decode c->s failed: {e}"));
+                typ = msg.type_name().to_string();
+                encode_client_to_server(&msg, env.request_id.clone(), env.ts_ms).expect("encode")
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            serde_json::to_value(&encoded).unwrap(),
+            original,
+            "fixture {name} drifted from codec"
+        );
+        seen.insert(typ);
+        count += 1;
     }
+    assert!(count > 0, "no fixtures for prefix {prefix}");
+    seen
 }
 
-#[test]
-fn puck_to_server_fixtures_match_codec() {
-    roundtrip_puck(
-        "error",
-        include_str!("../../../fixtures/v1/puck_to_server_error.json"),
-    );
-    roundtrip_puck(
-        "audio_begin",
-        include_str!("../../../fixtures/v1/puck_to_server_audio_begin.json"),
+fn assert_full_coverage(prefix: &str, seen: &BTreeSet<String>, all: &[&str]) {
+    let missing: Vec<&str> = all.iter().copied().filter(|t| !seen.contains(*t)).collect();
+    assert!(
+        missing.is_empty(),
+        "{prefix}: variants without fixture: {missing:?}"
     );
 }
 
 #[test]
-fn server_to_client_text_fixture_decodes() {
-    let raw = include_str!("../../../fixtures/v1/server_to_client_text.json");
+fn all_server_to_puck_variants_have_fixtures() {
+    let seen = roundtrip("server_to_puck_");
+    assert_full_coverage("server_to_puck_", &seen, ServerToPuck::ALL_TYPES);
+}
+
+#[test]
+fn all_server_to_client_variants_have_fixtures() {
+    let seen = roundtrip("server_to_client_");
+    assert_full_coverage("server_to_client_", &seen, ServerToClient::ALL_TYPES);
+}
+
+#[test]
+fn all_puck_to_server_variants_have_fixtures() {
+    let seen = roundtrip("puck_to_server_");
+    assert_full_coverage("puck_to_server_", &seen, PuckToServer::ALL_TYPES);
+}
+
+#[test]
+fn all_client_to_server_variants_have_fixtures() {
+    let seen = roundtrip("client_to_server_");
+    assert_full_coverage("client_to_server_", &seen, ClientToServer::ALL_TYPES);
+}
+
+#[test]
+fn fixtures_are_english_with_one_utf8_sample() {
+    let dir = fixtures_dir();
+    let mut non_ascii = 0;
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let raw = fs::read_to_string(&path).unwrap();
+        if raw.chars().any(|c| !c.is_ascii()) {
+            non_ascii += 1;
+        }
+    }
+    assert_eq!(non_ascii, 1, "exactly one UTF-8 sample fixture expected");
+}
+
+#[test]
+fn unknown_enum_and_error_code_fallbacks_decode() {
+    let raw = r#"{"v":1,"type":"hello_ok","payload":{
+        "session_id":"s","server_time_ms":1,"heartbeat_interval_ms":15000,"idle_timeout_ms":60000,
+        "max_frame_bytes":4096,"state":"listening","language":"en","allowed_languages":["en"],
+        "target":{"mode":"auto","client_id":"7c0a1f52-8e0c-4a51-9d66-0f4c1c9b1a10",
+                  "reason":"future_reason_value"}}}"#;
+    let env = parse_envelope_str(raw).unwrap();
+    let msg = ServerToPuck::decode(&env).expect("unknown target reason must not break hello_ok");
+    assert!(matches!(msg, ServerToPuck::HelloOk(_)));
+
+    let raw = r#"{"v":1,"type":"error","payload":{"code":"brand_new","message":"x"}}"#;
     let env = parse_envelope_str(raw).unwrap();
     let msg = ServerToClient::decode(&env).unwrap();
-    let re = msg.encode(env.request_id.clone(), env.ts_ms).unwrap();
-    let original: Value = serde_json::to_value(&env).unwrap();
-    assert_eq!(serde_json::to_value(&re).unwrap(), original);
-    let auto = include_str!("../../../fixtures/v1/server_to_client_text_auto_enter.json");
-    let auto_env = parse_envelope_str(auto).unwrap();
-    match ServerToClient::decode(&auto_env).unwrap() {
-        ServerToClient::Text(p) => {
-            assert!(p.auto_enter);
-            assert_eq!(p.text, "Открой файл");
-        }
-        _ => panic!("expected auto_enter text"),
+    match msg {
+        ServerToClient::Error(e) => assert_eq!(e.message, "x"),
+        _ => panic!("expected error"),
     }
-    let recorded = include_str!("../../../fixtures/v1/server_to_puck_recording_finalized.json");
-    let rec_env = parse_envelope_str(recorded).unwrap();
-    match ServerToPuck::decode(&rec_env).unwrap() {
-        ServerToPuck::RecordingFinalized(p) => {
-            assert_eq!(p.text.as_deref(), Some("Открой файл"));
-        }
-        _ => panic!("expected recording.finalized"),
-    }
+    let err: voiceinput_protocol::ProtocolError =
+        serde_json::from_value(serde_json::json!({"code":"brand_new","message":"x"})).unwrap();
+    assert_eq!(err.code.as_str(), "unknown");
 }

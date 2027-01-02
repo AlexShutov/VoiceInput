@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "archive.cleared",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "cleared_at_ms": 1767225600100,
+    "epoch": 3
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "error",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "code": "unknown_client",
+    "details": {},
+    "message": "unknown client"
+  }
+}

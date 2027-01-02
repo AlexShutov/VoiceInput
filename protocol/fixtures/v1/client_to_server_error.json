@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "error",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "code": "mic_unavailable",
+    "details": {
+      "stream_id": "a1b2c3d4-1111-4222-8333-444455556666"
+    },
+    "message": "microphone permission denied"
+  }
+}

@@ -1,7 +1,5 @@
 pub use crate::error::{ErrorCode, ProtocolError};
-use crate::ids::{
-    client_language_allowed, is_valid_device_id, is_valid_uuid, is_valid_zone, validate_uuid,
-};
+use crate::ids::{client_language_allowed, is_valid_device_id, is_valid_uuid, validate_uuid};
 use crate::validate_envelope;
 use crate::{PROTOCOL_VERSION, Validate};
 use serde::{Deserialize, Serialize};
@@ -118,6 +116,9 @@ pub enum Activation {
     Commands,
     Button,
     Hotkey,
+    Enrollment,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +151,33 @@ pub enum ButtonAction {
     Tap,
     Down,
     Up,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ButtonGesture {
+    PushToTalk,
+    Toggle,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Hardware family reported by a puck (and computer marker). Legacy free-form strings decode to Unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum HardwareKind {
+    #[serde(
+        rename = "lcd_1_85b",
+        alias = "waveshare_esp32s3_touch_lcd_1_85b",
+        alias = "lcd185b"
+    )]
+    Lcd185b,
+    #[serde(rename = "amoled_1_75c", alias = "amoled175c")]
+    Amoled175c,
+    #[serde(rename = "computer", alias = "macos", alias = "windows")]
+    Computer,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +215,9 @@ pub enum StopReason {
     Muted,
     ServerShutdown,
     Error,
+    Enrollment,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -225,9 +256,10 @@ pub enum DeliveryStatus {
     Pending,
     Delivered,
     Failed,
-    Unknown,
     NoTarget,
     NotRequired,
+    #[serde(other)]
+    Unknown,
 }
 
 pub fn delivery_status_str(s: DeliveryStatus) -> &'static str {
@@ -247,6 +279,8 @@ pub enum SourceKind {
     Puck,
     MacMic,
     WinMic,
+    #[serde(other)]
+    Unknown,
 }
 
 impl SourceKind {
@@ -255,6 +289,7 @@ impl SourceKind {
             SourceKind::Puck => "puck",
             SourceKind::MacMic => "mac_mic",
             SourceKind::WinMic => "win_mic",
+            SourceKind::Unknown => "unknown",
         }
     }
 }
@@ -263,10 +298,14 @@ impl SourceKind {
 #[serde(rename_all = "snake_case")]
 pub enum TargetReason {
     ManualSelf,
+    ManualExplicit,
+    ManualPuckReceiver,
     ManualPuckZone,
     AutoActivity,
     FallbackDefault,
     TargetOffline,
+    #[serde(other)]
+    Unknown,
 }
 
 // ---------- common payload types ----------
@@ -313,6 +352,10 @@ pub struct ServerCaps {
     pub archive_flac: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fts_search: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver_select: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biometric: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -329,6 +372,10 @@ pub struct PuckCapabilities {
     pub imu_wake: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ble: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_slot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biometric: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -377,6 +424,9 @@ pub struct BatteryState {
     pub charging: Option<bool>,
     #[serde(default)]
     pub voltage_mv: Option<u32>,
+    /// Current power source; may accompany periodic `battery` updates (HUB-22).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_source: Option<PowerSource>,
 }
 
 impl Validate for BatteryState {
@@ -558,6 +608,8 @@ pub struct SelectTargetPayload {
     pub mode: SelectMode,
     #[serde(default)]
     pub target_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl Validate for SelectTargetPayload {
@@ -620,6 +672,10 @@ pub struct AudioBeginPayload {
     pub resume_of_stream_id: Option<String>,
     #[serde(default)]
     pub language_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_device: Option<InputDevice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 impl Validate for AudioBeginPayload {
@@ -644,6 +700,22 @@ impl Validate for AudioBeginPayload {
         if let Some(resume) = &self.resume_of_stream_id {
             validate_uuid(resume)
                 .map_err(|e| ProtocolError::bad_message("resume_of_stream_id", e.message))?;
+        }
+        if let Some(dev) = &self.input_device
+            && dev.id.trim().is_empty()
+        {
+            return Err(ProtocolError::bad_message(
+                "input_device.id",
+                "id must not be empty",
+            ));
+        }
+        if let Some(sid) = &self.session_id
+            && !is_valid_uuid(sid)
+        {
+            return Err(ProtocolError::bad_message(
+                "session_id",
+                "session_id must be a UUID",
+            ));
         }
         if let Some(hint) = &self.language_hint
             && !client_language_allowed(hint)
@@ -678,6 +750,8 @@ pub struct ButtonPayload {
     pub press_id: Option<u32>,
     #[serde(default)]
     pub hold_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gesture: Option<ButtonGesture>,
 }
 
 impl Validate for ButtonPayload {
@@ -719,7 +793,7 @@ impl Validate for TextAckPayload {
         if let Some(m) = &self.method
             && !matches!(
                 m.as_str(),
-                "clipboard_paste" | "unicode_typing" | "clipboard_fallback"
+                "clipboard_paste" | "unicode_typing" | "clipboard_fallback" | "preview_submitted"
             )
         {
             return Err(ProtocolError::bad_message(
@@ -751,7 +825,7 @@ pub struct PuckHello {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
-    pub hardware: Option<String>,
+    pub hardware: Option<HardwareKind>,
     pub fw_version: String,
     pub boot_id: String,
     #[serde(default)]
@@ -764,11 +838,30 @@ pub struct PuckHello {
     pub power_source: PowerSource,
     #[serde(default)]
     pub preferences: Option<Preferences>,
-    pub battery: BatteryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<BatteryState>,
     #[serde(default)]
     pub capabilities: Option<PuckCapabilities>,
     #[serde(default)]
     pub activation_caps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted_changed_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_storage: Option<ArchiveStorageInfo>,
 }
 
 impl Validate for PuckHello {
@@ -802,9 +895,15 @@ impl Validate for PuckHello {
                 format!("unsupported language {lang}"),
             ));
         }
-        self.battery.validate()?;
+        if let Some(battery) = &self.battery {
+            battery.validate()?;
+        }
         if let Some(prefs) = &self.preferences {
             prefs.validate()?;
+        }
+        if let Some(id) = &self.selected_client_id {
+            validate_uuid(id)
+                .map_err(|e| ProtocolError::bad_message("selected_client_id", e.message))?;
         }
         Ok(())
     }
@@ -819,8 +918,11 @@ pub struct ZoneSetPayload {
 
 impl Validate for ZoneSetPayload {
     fn validate(&self) -> Result<(), ProtocolError> {
-        if !is_valid_zone(&self.zone) {
-            return Err(ProtocolError::bad_message("zone", "invalid zone format"));
+        if !matches!(self.zone.as_str(), "mac" | "win") {
+            return Err(ProtocolError::bad_message(
+                "zone",
+                "zone must be mac or win in v1",
+            ));
         }
         Ok(())
     }
@@ -833,6 +935,564 @@ pub struct MuteSetPayload {
 
 impl Validate for MuteSetPayload {
     fn validate(&self) -> Result<(), ProtocolError> {
+        Ok(())
+    }
+}
+
+// ---------- receiver list / selection (HUB-13/14) ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceEntry {
+    pub client_id: String,
+    pub name: String,
+    pub os: OsKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DevicesListPayload {
+    #[serde(default)]
+    pub devices: Vec<DeviceEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_client_id: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+impl Validate for DevicesListPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if let Some(id) = &self.selected_client_id {
+            validate_uuid(id)
+                .map_err(|e| ProtocolError::bad_message("selected_client_id", e.message))?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for DeviceEntry {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.client_id)
+            .map_err(|e| ProtocolError::bad_message("client_id", e.message))?;
+        if self.name.trim().is_empty() {
+            return Err(ProtocolError::bad_message("name", "name must not be empty"));
+        }
+        Ok(())
+    }
+}
+
+// ---------- input device / prompt segment ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputDevice {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSegmentPayload {
+    pub prompt_id: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
+}
+
+impl Validate for PromptSegmentPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.prompt_id)
+            .map_err(|e| ProtocolError::bad_message("prompt_id", e.message))?;
+        Ok(())
+    }
+}
+
+// ---------- archive storage / push-back (B4, VL-73..75) ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ArchiveStorageInfo {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_slot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveStorageStatusPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    pub archive_storage: ArchiveStorageInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveStorageSetPayload {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveStorageChangedPayload {
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_storage: Option<ArchiveStorageInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchivePendingPayload {
+    pub delivery_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+    pub sha256: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl Validate for ArchivePendingPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.delivery_id.trim().is_empty() {
+            return Err(ProtocolError::bad_message(
+                "delivery_id",
+                "delivery_id must not be empty",
+            ));
+        }
+        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ProtocolError::bad_message(
+                "sha256",
+                "sha256 must be 64 hex chars",
+            ));
+        }
+        if let Some(id) = &self.prompt_id {
+            validate_uuid(id).map_err(|e| ProtocolError::bad_message("prompt_id", e.message))?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveAckPayload {
+    pub delivery_id: String,
+    pub sha256: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+}
+
+impl Validate for ArchiveAckPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.delivery_id.trim().is_empty() {
+            return Err(ProtocolError::bad_message(
+                "delivery_id",
+                "delivery_id must not be empty",
+            ));
+        }
+        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ProtocolError::bad_message(
+                "sha256",
+                "sha256 must be 64 hex chars",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveClearedPayload {
+    pub epoch: u64,
+    pub cleared_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+}
+
+// ---------- Voice Lock / enrollment (B1, VL-21..40) ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VoiceprintEnvelope {
+    pub schema: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    pub payload: String,
+    pub checksum_sha256: String,
+}
+
+impl Validate for VoiceprintEnvelope {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.schema.trim().is_empty() {
+            return Err(ProtocolError::bad_message(
+                "schema",
+                "schema must not be empty",
+            ));
+        }
+        if self.payload.trim().is_empty() {
+            return Err(ProtocolError::bad_message(
+                "payload",
+                "payload must not be empty",
+            ));
+        }
+        if self.checksum_sha256.len() != 64
+            || !self.checksum_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(ProtocolError::bad_message(
+                "checksum_sha256",
+                "checksum must be 64 hex chars",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricKeyPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voiceprint: Option<VoiceprintEnvelope>,
+    #[serde(default)]
+    pub present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+}
+
+impl Validate for BiometricKeyPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.present && self.voiceprint.is_none() {
+            return Err(ProtocolError::bad_message(
+                "voiceprint",
+                "voiceprint required when present",
+            ));
+        }
+        if let Some(v) = &self.voiceprint {
+            v.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct BiometricReadPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricKeyDeletePayload {
+    pub voiceprint_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricKeyDeletedPayload {
+    pub voiceprint_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricDisabledPayload {
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricDisabledSetPayload {
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricLockPayload {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voiceprint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricStatePayload {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricResultPayload {
+    pub prompt_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_score: Option<f64>,
+}
+
+impl Validate for BiometricResultPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.prompt_id)
+            .map_err(|e| ProtocolError::bad_message("prompt_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollBeginPayload {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub replace: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+impl Validate for EnrollBeginPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        if let Some(sid) = &self.stream_id {
+            validate_uuid(sid).map_err(|e| ProtocolError::bad_message("stream_id", e.message))?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollTextPayload {
+    pub session_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
+impl Validate for EnrollTextPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollProgressPayload {
+    pub session_id: String,
+    #[serde(default)]
+    pub read_words: u32,
+    #[serde(default)]
+    pub current_word: u32,
+    #[serde(default)]
+    pub speech_ms: u64,
+    #[serde(default)]
+    pub marked_words: Vec<u32>,
+    #[serde(default)]
+    pub can_finish: bool,
+}
+
+impl Validate for EnrollProgressPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollFinishPayload {
+    pub session_id: String,
+}
+
+impl Validate for EnrollFinishPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollCancelPayload {
+    pub session_id: String,
+}
+
+impl Validate for EnrollCancelPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollDonePayload {
+    pub session_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voiceprint: Option<VoiceprintEnvelope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorDetail>,
+}
+
+impl Validate for EnrollDonePayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        if let Some(v) = &self.voiceprint {
+            v.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollApproveRequiredPayload {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voiceprint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+}
+
+impl Validate for EnrollApproveRequiredPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollApprovePayload {
+    pub session_id: String,
+    pub approved: bool,
+}
+
+impl Validate for EnrollApprovePayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrollApprovedPayload {
+    pub session_id: String,
+    pub approved: bool,
+}
+
+impl Validate for EnrollApprovedPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricTestBeginPayload {
+    pub session_id: String,
+    pub purpose: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voiceprint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_id: Option<String>,
+}
+
+impl Validate for BiometricTestBeginPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricTestReadyPayload {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phrase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_speech_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_finish: Option<bool>,
+}
+
+impl Validate for BiometricTestReadyPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BiometricTestResultPayload {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phrase_match: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voiceprint_id: Option<String>,
+}
+
+impl Validate for BiometricTestResultPayload {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        validate_uuid(&self.session_id)
+            .map_err(|e| ProtocolError::bad_message("session_id", e.message))?;
         Ok(())
     }
 }
@@ -865,6 +1525,19 @@ impl_validate_ok!(
     ConfigPayload,
     PongPayload,
     ErrorPayload,
+    ArchiveStorageInfo,
+    ArchiveStorageStatusPayload,
+    ArchiveStorageSetPayload,
+    ArchiveStorageChangedPayload,
+    ArchiveClearedPayload,
+    BiometricReadPayload,
+    BiometricKeyDeletePayload,
+    BiometricKeyDeletedPayload,
+    BiometricDisabledPayload,
+    BiometricDisabledSetPayload,
+    BiometricLockPayload,
+    BiometricStatePayload,
+    InputDevice,
 );
 
 // ---------- client -> server ----------
@@ -899,6 +1572,14 @@ pub struct HelloOkPayload {
     pub activation_config: Option<ActivationConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_caps: Option<ServerCaps>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<DeviceEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_storage: Option<ArchiveStorageInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -995,6 +1676,12 @@ pub struct PreviewPayload {
     pub prompt_id: String,
     pub text: String,
     pub language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_chars: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_words: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1072,6 +1759,8 @@ macro_rules! impl_msg_enum {
         }
 
         impl $name {
+            pub const ALL_TYPES: &[&'static str] = &[$( $typ ),+];
+
             pub fn type_name(&self) -> &'static str {
                 match self {
                     $( Self::$variant(_) => $typ, )+
@@ -1112,6 +1801,11 @@ impl_msg_enum!(ClientToServer {
     TextAck("text.ack", TextAckPayload),
     Error("error", ErrorPayload),
     Ping("ping", PingPayload),
+    EnrollBegin("enroll.begin", EnrollBeginPayload),
+    EnrollFinish("enroll.finish", EnrollFinishPayload),
+    EnrollCancel("enroll.cancel", EnrollCancelPayload),
+    EnrollApprove("enroll.approve", EnrollApprovePayload),
+    BiometricTestBegin("biometric.test.begin", BiometricTestBeginPayload),
 });
 
 impl_msg_enum!(ServerToClient {
@@ -1127,6 +1821,23 @@ impl_msg_enum!(ServerToClient {
     Language("language", LanguagePayload),
     Error("error", ErrorPayload),
     Pong("pong", PongPayload),
+    DevicesList("devices.list", DevicesListPayload),
+    PromptSegment("prompt.segment", PromptSegmentPayload),
+    EnrollText("enroll.text", EnrollTextPayload),
+    EnrollProgress("enroll.progress", EnrollProgressPayload),
+    EnrollDone("enroll.done", EnrollDonePayload),
+    EnrollApproveRequired("enroll.approve_required", EnrollApproveRequiredPayload),
+    EnrollApproved("enroll.approved", EnrollApprovedPayload),
+    BiometricLock("biometric.lock", BiometricLockPayload),
+    BiometricState("biometric.state", BiometricStatePayload),
+    BiometricResult("biometric.result", BiometricResultPayload),
+    BiometricDisabledSet("biometric.disabled.set", BiometricDisabledSetPayload),
+    BiometricTestReady("biometric.test.ready", BiometricTestReadyPayload),
+    BiometricTestResult("biometric.test.result", BiometricTestResultPayload),
+    ArchiveStorageSet("archive.storage.set", ArchiveStorageSetPayload),
+    ArchiveStorageChanged("archive.storage.changed", ArchiveStorageChangedPayload),
+    ArchivePending("archive.pending", ArchivePendingPayload),
+    ArchiveCleared("archive.cleared", ArchiveClearedPayload),
 });
 
 impl_msg_enum!(PuckToServer {
@@ -1142,6 +1853,17 @@ impl_msg_enum!(PuckToServer {
     Cancel("cancel", CancelPayload),
     Error("error", ErrorPayload),
     Ping("ping", PingPayload),
+    SelectTarget("select_target", SelectTargetPayload),
+    EnrollBegin("enroll.begin", EnrollBeginPayload),
+    EnrollFinish("enroll.finish", EnrollFinishPayload),
+    EnrollCancel("enroll.cancel", EnrollCancelPayload),
+    BiometricKey("biometric.key", BiometricKeyPayload),
+    BiometricRead("biometric.read", BiometricReadPayload),
+    BiometricKeyDeleted("biometric.key.deleted", BiometricKeyDeletedPayload),
+    BiometricDisabled("biometric.disabled", BiometricDisabledPayload),
+    ArchiveStorageStatus("archive.storage.status", ArchiveStorageStatusPayload),
+    ArchiveAck("archive.ack", ArchiveAckPayload),
+    BiometricTestBegin("biometric.test.begin", BiometricTestBeginPayload),
 });
 
 impl_msg_enum!(ServerToPuck {
@@ -1159,6 +1881,24 @@ impl_msg_enum!(ServerToPuck {
     Config("config", ConfigPayload),
     Error("error", ErrorPayload),
     Pong("pong", PongPayload),
+    DevicesList("devices.list", DevicesListPayload),
+    PromptSegment("prompt.segment", PromptSegmentPayload),
+    EnrollText("enroll.text", EnrollTextPayload),
+    EnrollProgress("enroll.progress", EnrollProgressPayload),
+    EnrollDone("enroll.done", EnrollDonePayload),
+    EnrollApproveRequired("enroll.approve_required", EnrollApproveRequiredPayload),
+    EnrollApproved("enroll.approved", EnrollApprovedPayload),
+    BiometricLock("biometric.lock", BiometricLockPayload),
+    BiometricState("biometric.state", BiometricStatePayload),
+    BiometricResult("biometric.result", BiometricResultPayload),
+    BiometricKeyDelete("biometric.key.delete", BiometricKeyDeletePayload),
+    BiometricDisabledSet("biometric.disabled.set", BiometricDisabledSetPayload),
+    BiometricTestReady("biometric.test.ready", BiometricTestReadyPayload),
+    BiometricTestResult("biometric.test.result", BiometricTestResultPayload),
+    ArchiveStorageSet("archive.storage.set", ArchiveStorageSetPayload),
+    ArchiveStorageChanged("archive.storage.changed", ArchiveStorageChangedPayload),
+    ArchivePending("archive.pending", ArchivePendingPayload),
+    ArchiveCleared("archive.cleared", ArchiveClearedPayload),
 });
 
 /// Manual serde helper: SelectMode wire uses `"self"`, not `"self_target"`.
@@ -1181,6 +1921,8 @@ pub struct SelectTargetWire {
     pub mode: SelectMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 mod select_mode_wire {
@@ -1214,6 +1956,7 @@ impl Validate for SelectTargetWire {
         SelectTargetPayload {
             mode: self.mode,
             target_client_id: self.target_client_id.clone(),
+            source: None,
         }
         .validate()
     }
@@ -1232,6 +1975,7 @@ pub fn decode_select_target(env: &WsEnvelope) -> Result<SelectTargetPayload, Pro
     Ok(SelectTargetPayload {
         mode: wire.mode,
         target_client_id: wire.target_client_id,
+        source: wire.source.clone(),
     })
 }
 
@@ -1254,6 +1998,7 @@ pub fn encode_client_to_server(
         let wire = SelectTargetWire {
             mode: p.mode,
             target_client_id: p.target_client_id.clone(),
+            source: p.source.clone(),
         };
         return make_envelope("select_target", request_id, ts_ms, &wire);
     }

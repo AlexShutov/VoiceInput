@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "biometric.result",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "coverage": 1.0,
+    "foreign_ms": 0,
+    "mean_score": 0.82,
+    "prompt_id": "0195c1a0-1111-7222-8333-444455556666",
+    "status": "verified"
+  }
+}

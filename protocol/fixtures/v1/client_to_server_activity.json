@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "activity",
+  "ts_ms": 1767225600100,
+  "payload": {
+    "idle_ms": 120,
+    "last_input": "keyboard",
+    "on_ac_power": true,
+    "screen_locked": false
+  }
+}
