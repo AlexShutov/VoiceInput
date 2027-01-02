@@ -1,5 +1,8 @@
 pub mod migrations {
     pub const INIT_001: &str = include_str!("migrations/001_init.sql");
+    pub const V002: &str = include_str!("migrations/002_voice_lock_and_selection.sql");
+    pub const MIGRATIONS: &[(u32, &str)] = &[(1, INIT_001), (2, V002)];
+    pub const LATEST_VERSION: u32 = 2;
 }
 
 use crate::util::{html_escape, now_ms};
@@ -241,23 +244,48 @@ impl Db {
     }
 
     pub fn migrate(&self) -> DbResult<()> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        tx.execute_batch(migrations::INIT_001)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT version FROM schema_migrations WHERE version = 1",
+        // Refuse databases created by a newer binary before touching anything.
+        let current: u32 = {
+            let conn = self.lock();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);",
+            )?;
+            let version: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
                 [],
                 |r| r.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            tx.execute(
-                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(1, ?1)",
-                params![now_ms() as i64],
             )?;
+            version.max(0) as u32
+        };
+        if current > migrations::LATEST_VERSION {
+            return Err(DbError::Data(format!(
+                "database schema version {current} is newer than supported {}",
+                migrations::LATEST_VERSION
+            )));
         }
-        tx.commit()?;
+        let is_file_db = self.inner.path.to_string_lossy() != ":memory:";
+        if current > 0 && current < migrations::LATEST_VERSION && is_file_db && self.inner.path.exists() {
+            let backup = self
+                .inner
+                .path
+                .with_extension(format!("bak.v{current}"));
+            if !backup.exists() {
+                let _ = std::fs::copy(&self.inner.path, &backup);
+            }
+        }
+        let mut conn = self.lock();
+        for &(version, sql) in migrations::MIGRATIONS {
+            if version <= current {
+                continue;
+            }
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO schema_migrations(version, applied_at_ms) VALUES(?1, ?2)",
+                params![version as i64, now_ms() as i64],
+            )?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -1330,7 +1358,7 @@ mod tests {
     fn migrations_idempotent_and_prompt_lifecycle() {
         let db = Db::open_in_memory().unwrap();
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(db.schema_version().unwrap(), migrations::LATEST_VERSION);
         let id = voiceinput_protocol::NewId::generate().to_string();
         let seq = db.insert_prompt_recording(&sample_prompt(&id)).unwrap();
         assert_eq!(seq, 1);

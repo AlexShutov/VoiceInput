@@ -52,6 +52,22 @@ pub enum ConnOut {
     Pong(Vec<u8>),
 }
 
+/// Extended message commands (Voice Lock, receiver selection, archive).
+pub enum ExtCmd {
+    SelectTargetPuck { source: SourceKey, payload: SelectTargetPayload },
+    EnrollBegin { source: SourceKey, payload: voiceinput_protocol::msg::EnrollBeginPayload },
+    EnrollFinish { source: SourceKey, payload: voiceinput_protocol::msg::EnrollFinishPayload },
+    EnrollCancel { source: SourceKey, payload: voiceinput_protocol::msg::EnrollCancelPayload },
+    EnrollApprove { source: SourceKey, payload: voiceinput_protocol::msg::EnrollApprovePayload },
+    BiometricTestBegin { source: SourceKey, payload: voiceinput_protocol::msg::BiometricTestBeginPayload },
+    BiometricKey { source: SourceKey, payload: voiceinput_protocol::msg::BiometricKeyPayload },
+    BiometricRead { source: SourceKey, payload: voiceinput_protocol::msg::BiometricReadPayload },
+    BiometricKeyDeleted { source: SourceKey, payload: voiceinput_protocol::msg::BiometricKeyDeletedPayload },
+    BiometricDisabled { source: SourceKey, payload: voiceinput_protocol::msg::BiometricDisabledPayload },
+    ArchiveStorageStatus { source: SourceKey, payload: voiceinput_protocol::msg::ArchiveStorageStatusPayload },
+    ArchiveAck { source: SourceKey, payload: voiceinput_protocol::msg::ArchiveAckPayload },
+}
+
 /// Commands processed by the single hub engine actor.
 pub enum EngineCmd {
     RegisterClient {
@@ -154,6 +170,7 @@ pub enum EngineCmd {
     DeliveryTimeout {
         prompt_id: String,
     },
+    Ext(ExtCmd),
     Tick,
     Query {
         reply: oneshot::Sender<EngineSnapshot>,
@@ -421,6 +438,47 @@ impl EngineHandle {
 
     pub async fn battery(&self, device_id: String, battery: BatteryState) {
         self.send(EngineCmd::Battery { device_id, battery }).await;
+    }
+
+    pub async fn ext(&self, cmd: ExtCmd) {
+        self.send(EngineCmd::Ext(cmd)).await;
+    }
+
+    pub async fn select_target_puck(&self, source: SourceKey, payload: SelectTargetPayload) {
+        self.ext(ExtCmd::SelectTargetPuck { source, payload }).await;
+    }
+    pub async fn enroll_begin(&self, source: SourceKey, payload: voiceinput_protocol::msg::EnrollBeginPayload) {
+        self.ext(ExtCmd::EnrollBegin { source, payload }).await;
+    }
+    pub async fn enroll_finish(&self, source: SourceKey, payload: voiceinput_protocol::msg::EnrollFinishPayload) {
+        self.ext(ExtCmd::EnrollFinish { source, payload }).await;
+    }
+    pub async fn enroll_cancel(&self, source: SourceKey, payload: voiceinput_protocol::msg::EnrollCancelPayload) {
+        self.ext(ExtCmd::EnrollCancel { source, payload }).await;
+    }
+    pub async fn enroll_approve(&self, source: SourceKey, payload: voiceinput_protocol::msg::EnrollApprovePayload) {
+        self.ext(ExtCmd::EnrollApprove { source, payload }).await;
+    }
+    pub async fn biometric_test_begin(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricTestBeginPayload) {
+        self.ext(ExtCmd::BiometricTestBegin { source, payload }).await;
+    }
+    pub async fn biometric_key(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricKeyPayload) {
+        self.ext(ExtCmd::BiometricKey { source, payload }).await;
+    }
+    pub async fn biometric_read(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricReadPayload) {
+        self.ext(ExtCmd::BiometricRead { source, payload }).await;
+    }
+    pub async fn biometric_key_deleted(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricKeyDeletedPayload) {
+        self.ext(ExtCmd::BiometricKeyDeleted { source, payload }).await;
+    }
+    pub async fn biometric_disabled(&self, source: SourceKey, payload: voiceinput_protocol::msg::BiometricDisabledPayload) {
+        self.ext(ExtCmd::BiometricDisabled { source, payload }).await;
+    }
+    pub async fn archive_storage_status(&self, source: SourceKey, payload: voiceinput_protocol::msg::ArchiveStorageStatusPayload) {
+        self.ext(ExtCmd::ArchiveStorageStatus { source, payload }).await;
+    }
+    pub async fn archive_ack(&self, source: SourceKey, payload: voiceinput_protocol::msg::ArchiveAckPayload) {
+        self.ext(ExtCmd::ArchiveAck { source, payload }).await;
     }
 
     pub async fn bad_frame_limit(&self, source: SourceKey, stream_id: String) {
@@ -1044,6 +1102,20 @@ impl Engine {
             } => self.handle_frame(source, stream_id, header, pcm),
             EngineCmd::AudioEnd { source, payload } => self.handle_audio_end(source, payload).await,
             EngineCmd::Button { source, payload } => self.handle_button(source, payload).await,
+            EngineCmd::Ext(cmd) => match cmd {
+                ExtCmd::SelectTargetPuck { source, payload } => self.select_target_puck(source, payload).await,
+                ExtCmd::EnrollBegin { source, payload } => self.enroll_begin(source, payload).await,
+                ExtCmd::EnrollFinish { source, payload } => self.enroll_finish(source, payload).await,
+                ExtCmd::EnrollCancel { source, payload } => self.enroll_cancel(source, payload).await,
+                ExtCmd::EnrollApprove { source, payload } => self.enroll_approve(source, payload).await,
+                ExtCmd::BiometricTestBegin { source, payload } => self.biometric_test_begin(source, payload).await,
+                ExtCmd::BiometricKey { source, payload } => self.biometric_key(source, payload).await,
+                ExtCmd::BiometricRead { source, payload } => self.biometric_read(source, payload).await,
+                ExtCmd::BiometricKeyDeleted { source, payload } => self.biometric_key_deleted(source, payload).await,
+                ExtCmd::BiometricDisabled { source, payload } => self.biometric_disabled(source, payload).await,
+                ExtCmd::ArchiveStorageStatus { source, payload } => self.archive_storage_status(source, payload).await,
+                ExtCmd::ArchiveAck { source, payload } => self.archive_ack(source, payload).await,
+            },
             EngineCmd::TextAck { client_id, payload } => {
                 self.handle_text_ack(client_id, payload).await
             }
@@ -1130,7 +1202,13 @@ impl Engine {
                 stereo_mics: true,
                 archive_flac: Some(true),
                 fts_search: Some(true),
+                receiver_select: Some(true),
+                biometric: Some(true),
             }),
+            devices: None,
+            selected_client_id: None,
+            revision: None,
+            archive_storage: None,
         }
     }
 
@@ -1172,7 +1250,13 @@ impl Engine {
                 stereo_mics: true,
                 archive_flac: Some(true),
                 fts_search: Some(true),
+                receiver_select: Some(true),
+                biometric: Some(true),
             }),
+            devices: None,
+            selected_client_id: None,
+            revision: None,
+            archive_storage: None,
         }
     }
 
@@ -1404,15 +1488,17 @@ impl Engine {
             if let Some(n) = &hello.name {
                 entry.name = n.clone();
             }
-            entry.hardware = hello.hardware.clone();
+            entry.hardware = hello.hardware.map(|h| hardware_wire(h).to_string());
             entry.fw_version = Some(hello.fw_version.clone());
             entry.boot_id = Some(hello.boot_id.clone());
             entry.zone = hello.zone.clone();
             entry.power_source = hello.power_source;
             entry.power_state = hello.power_state.clone();
-            entry.battery_percent = Some(hello.battery.percent);
-            entry.charging = hello.battery.charging;
-            entry.voltage_mv = hello.battery.voltage_mv;
+            if let Some(battery) = &hello.battery {
+                entry.battery_percent = Some(battery.percent);
+                entry.charging = battery.charging;
+                entry.voltage_mv = battery.voltage_mv;
+            }
             if let Some(prefs) = &hello.preferences
                 && let Some(v) = prefs.voice_commands
             {
@@ -1435,14 +1521,14 @@ impl Engine {
         let _ = self.db.upsert_puck(&PuckRow {
             device_id: device_id.clone(),
             name,
-            hardware: hello.hardware.clone(),
+            hardware: hello.hardware.map(|h| hardware_wire(h).to_string()),
             fw_version: Some(hello.fw_version.clone()),
             zone: hello.zone.clone(),
             muted: muted_now,
             first_seen_ms: first_seen,
             last_seen_ms: now_w,
-            last_battery_percent: Some(hello.battery.percent),
-            last_battery_charging: hello.battery.charging,
+            last_battery_percent: hello.battery.as_ref().map(|b| b.percent).or_else(|| self.pucks.get(&device_id).and_then(|p| p.battery_percent)),
+            last_battery_charging: hello.battery.as_ref().and_then(|b| b.charging).or_else(|| self.pucks.get(&device_id).and_then(|p| p.charging)),
             last_ip: peer_ip,
         });
         let key = SourceKey {
@@ -4166,6 +4252,9 @@ impl Engine {
                     prompt_id,
                     text,
                     language,
+                    revision: None,
+                    stable_chars: None,
+                    stable_words: None,
                 };
                 let e = env("preview", &payload);
                 if let Some(tid) = target_client_id {
@@ -4490,6 +4579,18 @@ fn activation_str(a: Activation) -> &'static str {
         Activation::Commands => "commands",
         Activation::Button => "button",
         Activation::Hotkey => "hotkey",
+        Activation::Enrollment => "enrollment",
+        Activation::Unknown => "unknown",
+    }
+}
+
+fn hardware_wire(h: voiceinput_protocol::msg::HardwareKind) -> &'static str {
+    use voiceinput_protocol::msg::HardwareKind;
+    match h {
+        HardwareKind::Lcd185b => "lcd_1_85b",
+        HardwareKind::Amoled175c => "amoled_1_75c",
+        HardwareKind::Computer => "computer",
+        HardwareKind::Unknown => "unknown",
     }
 }
 
@@ -4522,9 +4623,38 @@ mod tests {
             prompt_id: NewId::generate().to_string(),
             text: "привет".into(),
             language: "ru".into(),
+            revision: None,
+            stable_chars: None,
+            stable_words: None,
         };
         let e = env("preview", &p);
         assert_eq!(e.typ, "preview");
         assert_eq!(e.v, PROTOCOL_VERSION);
     }
+}
+
+impl Engine {
+    pub async fn enroll_begin(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::EnrollBeginPayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "enroll not implemented yet"));
+    }
+    pub async fn enroll_finish(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::EnrollFinishPayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "enroll not implemented yet"));
+    }
+    pub async fn enroll_cancel(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::EnrollCancelPayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "enroll not implemented yet"));
+    }
+    pub async fn enroll_approve(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::EnrollApprovePayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "enroll not implemented yet"));
+    }
+    pub async fn biometric_test_begin(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::BiometricTestBeginPayload) {
+        self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "biometric test not implemented yet"));
+    }
+    pub async fn select_target_puck(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::SelectTargetPayload) {
+    }
+    pub async fn biometric_key(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricKeyPayload) {}
+    pub async fn biometric_read(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricReadPayload) {}
+    pub async fn biometric_key_deleted(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricKeyDeletedPayload) {}
+    pub async fn biometric_disabled(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricDisabledPayload) {}
+    pub async fn archive_storage_status(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::ArchiveStorageStatusPayload) {}
+    pub async fn archive_ack(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::ArchiveAckPayload) {}
 }

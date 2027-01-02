@@ -134,7 +134,7 @@ pub fn puck_hello(
     PuckHello {
         device_id: id.to_string(),
         name: Some(format!("Puck {id}")),
-        hardware: Some("waveshare-s3-1.85b".into()),
+        hardware: Some(voiceinput_protocol::msg::HardwareKind::Lcd185b),
         fw_version: "0.1.0-test".into(),
         boot_id: voiceinput_protocol::NewId::generate().to_string(),
         awake_reason: None,
@@ -146,13 +146,23 @@ pub fn puck_hello(
             voice_commands: Some(v),
             language: Some("ru".into()),
         }),
-        battery: BatteryState {
+        battery: Some(BatteryState {
             percent: 88,
             charging: Some(power_source == PowerSource::Usb),
             voltage_mv: Some(4100),
-        },
+            power_source: None,
+        }),
         capabilities: None,
         activation_caps: None,
+        selected_client_id: None,
+        muted: None,
+        muted_changed_at_ms: None,
+        muted_revision: None,
+        lock_enabled: None,
+        lock_revision: None,
+        archive_enabled: None,
+        archive_revision: None,
+        archive_storage: None,
     }
 }
 
@@ -321,6 +331,8 @@ pub fn audio_begin_commands_client(stream_id: &str) -> AudioBeginPayload {
         pre_roll_ms: Some(250),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     }
 }
 
@@ -335,6 +347,8 @@ pub fn audio_begin_commands_puck(stream_id: &str) -> AudioBeginPayload {
         pre_roll_ms: Some(1000),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     }
 }
 
@@ -703,6 +717,7 @@ pub fn _select_self_payload() -> SelectTargetPayload {
     SelectTargetPayload {
         mode: SelectMode::SelfTarget,
         target_client_id: None,
+        source: None,
     }
 }
 

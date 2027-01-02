@@ -66,10 +66,13 @@ pub struct RecordingRoute {
 fn reason_wire(r: TargetReason) -> &'static str {
     match r {
         TargetReason::ManualSelf => "manual_self",
+        TargetReason::ManualExplicit => "manual_explicit",
+        TargetReason::ManualPuckReceiver => "manual_puck_receiver",
         TargetReason::ManualPuckZone => "manual_puck_zone",
         TargetReason::AutoActivity => "auto_activity",
         TargetReason::FallbackDefault => "fallback_default",
         TargetReason::TargetOffline => "target_offline",
+        TargetReason::Unknown => "unknown",
     }
 }
 

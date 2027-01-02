@@ -648,6 +648,7 @@ async fn puck_stereo_commands_and_usb_button() {
             action: ButtonAction::Tap,
             press_id: Some(7),
             hold_ms: Some(120),
+            gesture: None,
         },
     )
     .await;
@@ -1103,6 +1104,8 @@ async fn hotkey_fresh_stream_delivery() {
         pre_roll_ms: Some(250),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     };
     ws.send_env("audio.begin", None, &begin).await;
     let mut frames = FrameGenerator::new(1);
@@ -1578,6 +1581,8 @@ async fn ws_protocol_errors_auth_bad_frames_and_timeouts() {
         pre_roll_ms: Some(250),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     };
     ws.send_env("audio.begin", None, &begin).await;
     // three bad frames (bad magic)
@@ -1641,6 +1646,8 @@ async fn background_finalization_limit_and_active_conflict() {
         pre_roll_ms: Some(250),
         resume_of_stream_id: None,
         language_hint: Some("ru".into()),
+        input_device: None,
+        session_id: None,
     };
     ws.send_env("audio.begin", None, &begin).await;
     let mut frames = FrameGenerator::new(1);

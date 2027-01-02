@@ -143,6 +143,8 @@ pub async fn status(
             stereo_mics: true,
             archive_flac: Some(true),
             fts_search: Some(true),
+            receiver_select: Some(true),
+            biometric: Some(true),
         }),
     };
     Ok(Json(payload))
@@ -787,6 +789,7 @@ pub async fn post_target(
     let sel = SelectTargetPayload {
         mode,
         target_client_id: req.client_id.clone(),
+        source: Some("http".into()),
     };
     let target = app
         .engine
