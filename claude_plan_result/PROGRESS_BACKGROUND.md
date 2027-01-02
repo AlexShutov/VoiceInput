@@ -52,3 +52,11 @@
 - MAC-E1: `RawChunk.open_generation`, генерация в CaptureEngine/callback, discard старых чанков, `stream.pause()` в close_raw и test_microphone, cpal обновлён 0.15→0.16.0 (Cargo.lock).
 - mac-client: 107 Rust тестов зелёные; `npm run build` (tsc+vite) зелёный.
 - Не сделано из Mac W1 (важно, для последующих волн/ручных проверок): MAC-E2/E3/E5 логика среза архива по потокам (частично существовала), MAC-03..09/12..18/24/43..45 детальные доработки хоткея/инъекции, UI Voice Lock/Archive панели, MAC-50 muted/язык из hello_ok, MAC-E21..E63 minor-список, тесты UI новых панелей. Остаются в списке открытых для W2/W5.
+
+## W1 (сервер, роутинг получателей)
+
+- Devices API: `GET /api/v1/devices` (DevicesResponse в protocol/http), `DELETE /api/v1/clients/{id}` (204/404 unknown_client); EngineCmd::DeleteClient, удаление чистит выбор шайб; DB `delete_client`.
+- Обработка шайбы: `select_target` только explicit (self/auto → bad_message, неизвестный клиент → unknown_client), сохранение selected_client_id в pucks/БД, hello_ok шайбы содержит devices/selected_client_id/revision, devices.list broadcast при регистрации/выборе/удалении; hello_client также получает devices/revision.
+- Маршрутизация записи учитывает выбор шайбы (HUB-18: выбранный онлайн → онлайн в зоне шайбы → выбранный офлайн с пометкой), для командного/override потоков шайбы.
+- Тест `server/tests/receiver_selection.rs` зелёный; все server тесты зелёные. Замечание: `apply_puck_selection` остался неиспользованным (предупреждение), маршрут применён в recording_route_for_source; глобальный pin шайбой не меняется (Q-04).
+- Не сделано из сервера W1/W2: Voice Lock B2-B4 (enrollment/biometric pipeline/пороги/карта архива/эндпоинты), mock-puck CLI, Hermes cursor/retention/detail minor (HUB-8/9 и прочие important/minor), install.sh/doctor/mDNS/config migration (HUB-28..32). Зафиксировано как открытые пункты W2/W5.
