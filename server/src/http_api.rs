@@ -437,7 +437,7 @@ async fn get_audio_inner(
     id: &str,
     asr: bool,
 ) -> Result<Response, ApiError> {
-    let role = role_auth(app, headers, &[AuthRole::Client, AuthRole::Hermes])?;
+    let role = role_auth(app, headers, &[AuthRole::Client, AuthRole::Hermes, AuthRole::Puck])?;
     let exists = app
         .db
         .prompt_exists_and_status(id)

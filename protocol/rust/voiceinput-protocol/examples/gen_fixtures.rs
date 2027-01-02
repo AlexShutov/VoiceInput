@@ -1145,6 +1145,14 @@ fn main() {
             }),
         ),
         (
+            "archive_cleared",
+            PuckToServer::ArchiveCleared(ArchiveClearedPayload {
+                epoch: 2,
+                cleared_at_ms: ts,
+                device_id: Some(device_id.into()),
+            }),
+        ),
+        (
             "biometric_test_begin",
             PuckToServer::BiometricTestBegin(BiometricTestBeginPayload {
                 session_id: session_id.into(),

@@ -799,6 +799,7 @@ async fn handle_puck_text(ctx: &mut ConnCtx, raw: &str) -> bool {
         PuckToServer::BiometricDisabled(p) => app.engine.biometric_disabled(source.clone(), p).await,
         PuckToServer::ArchiveStorageStatus(p) => app.engine.archive_storage_status(source.clone(), p).await,
         PuckToServer::ArchiveAck(p) => app.engine.archive_ack(source.clone(), p).await,
+        PuckToServer::ArchiveCleared(_p) => {}
         PuckToServer::AudioEnd(p) => {
             if ctx
                 .current_stream

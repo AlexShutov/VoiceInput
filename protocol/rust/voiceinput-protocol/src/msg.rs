@@ -1863,6 +1863,7 @@ impl_msg_enum!(PuckToServer {
     BiometricDisabled("biometric.disabled", BiometricDisabledPayload),
     ArchiveStorageStatus("archive.storage.status", ArchiveStorageStatusPayload),
     ArchiveAck("archive.ack", ArchiveAckPayload),
+    ArchiveCleared("archive.cleared", ArchiveClearedPayload),
     BiometricTestBegin("biometric.test.begin", BiometricTestBeginPayload),
 });
 
