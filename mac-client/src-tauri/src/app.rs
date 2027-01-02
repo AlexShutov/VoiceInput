@@ -83,33 +83,44 @@ struct PendingStop {
     deadline: Instant,
 }
 
-#[derive(Debug, Default)]
-struct LivePreviewState {
-    prompt_id: Option<String>,
+#[derive(Debug, Clone)]
+struct PreviewSlot {
+    prompt_id: String,
     inserted: String,
     submitted: bool,
     sent_text: String,
     last_target: String,
+    focus_pid: Option<i32>,
+    updated_at: Instant,
 }
 
-impl LivePreviewState {
-    fn is_submitted_for(&self, prompt_id: &str) -> bool {
-        self.prompt_id.as_deref() == Some(prompt_id) && self.submitted
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreviewUpdate {
+    prompt_id: String,
+    delete_chars: usize,
+    insert_text: String,
+    effective: String,
+}
 
-    fn mark_submitted(&mut self) -> Option<String> {
-        if self.inserted.is_empty() {
-            return None;
+#[derive(Debug, Clone)]
+struct FinalPlan {
+    preview_submitted: bool,
+    delete_chars: usize,
+    text: String,
+    promote: Option<PreviewUpdate>,
+}
+
+impl PreviewSlot {
+    fn new(prompt_id: &str, focus_pid: Option<i32>) -> Self {
+        Self {
+            prompt_id: prompt_id.to_string(),
+            inserted: String::new(),
+            submitted: false,
+            sent_text: String::new(),
+            last_target: String::new(),
+            focus_pid,
+            updated_at: Instant::now(),
         }
-        let prompt_id = self.prompt_id.clone();
-        self.submitted = true;
-        self.sent_text = if self.last_target.is_empty() {
-            self.inserted.clone()
-        } else {
-            self.last_target.clone()
-        };
-        self.inserted.clear();
-        prompt_id
     }
 
     fn effective_preview_text(&self, target: &str) -> String {
@@ -120,36 +131,204 @@ impl LivePreviewState {
         trim_continuation(&target[boundary..]).to_string()
     }
 
-    /// Atomically consume preview state for the final text: returns
-    /// `(preview_submitted, preview_delete_chars, text_to_inject)`. Caller holds
-    /// inject_lock; mark_submitted from the Enter event tap cannot interleave
-    /// between reading the state and resetting it.
-    fn take_for_final(&mut self, prompt_id: &str, text: &str) -> (bool, usize, String) {
-        if self.is_submitted_for(prompt_id) {
-            let delete = self.inserted.chars().count();
-            let final_trimmed = text.trim();
-            let boundary = sent_boundary_byte_index(&self.sent_text, final_trimmed);
-            let suffix = trim_continuation(&final_trimmed[boundary..]).to_string();
-            self.reset();
-            (true, delete, suffix)
-        } else {
-            let delete = if self.prompt_id.as_deref() == Some(prompt_id) {
-                let n = self.inserted.chars().count();
-                self.reset();
-                n
-            } else {
-                0
-            };
-            (false, delete, text.to_string())
-        }
-    }
-
-    fn reset(&mut self) {
-        self.prompt_id = None;
+    fn reset_tracking(&mut self) {
         self.inserted.clear();
         self.submitted = false;
         self.sent_text.clear();
         self.last_target.clear();
+        self.updated_at = Instant::now();
+    }
+}
+
+/// Preview state is kept per `prompt_id` (MAC-01/MAC-02): one active slot owns
+/// the text currently typed at the caret, other prompts wait in `held` until
+/// the active prompt reaches a terminal outcome. Resets never emit Backspaces.
+#[derive(Debug, Default)]
+struct LivePreviewState {
+    active: Option<PreviewSlot>,
+    held: Vec<PreviewSlot>,
+}
+
+impl LivePreviewState {
+    fn is_submitted_for(&self, prompt_id: &str) -> bool {
+        self.active
+            .as_ref()
+            .map(|s| s.prompt_id == prompt_id && s.submitted)
+            .unwrap_or(false)
+    }
+
+    fn slot_mut(&mut self, prompt_id: &str) -> Option<&mut PreviewSlot> {
+        if let Some(s) = self.active.as_mut() {
+            if s.prompt_id == prompt_id {
+                return Some(s);
+            }
+        }
+        self.held.iter_mut().find(|s| s.prompt_id == prompt_id)
+    }
+
+    fn mark_submitted(&mut self) -> Option<String> {
+        let slot = self.active.as_mut()?;
+        if slot.inserted.is_empty() {
+            return None;
+        }
+        let prompt_id = slot.prompt_id.clone();
+        slot.submitted = true;
+        slot.sent_text = if slot.last_target.is_empty() {
+            slot.inserted.clone()
+        } else {
+            slot.last_target.clone()
+        };
+        slot.inserted.clear();
+        slot.updated_at = Instant::now();
+        Some(prompt_id)
+    }
+
+    fn promote_held(&mut self) -> Option<PreviewUpdate> {
+        if self.active.is_some() || self.held.is_empty() {
+            return None;
+        }
+        let mut slot = self.held.remove(0);
+        let target = slot.last_target.clone();
+        let effective = slot.effective_preview_text(&target);
+        let (delete_chars, insert_text) = live_preview_delta("", &effective);
+        slot.inserted = String::new();
+        slot.updated_at = Instant::now();
+        let prompt_id = slot.prompt_id.clone();
+        self.active = Some(slot);
+        Some(PreviewUpdate {
+            prompt_id,
+            delete_chars,
+            insert_text,
+            effective,
+        })
+    }
+
+    /// Accept a preview for `prompt_id`. `None` means the prompt is held behind
+    /// another active prompt (nothing should be typed yet).
+    fn update_preview(
+        &mut self,
+        prompt_id: &str,
+        target: &str,
+        focus_pid: Option<i32>,
+    ) -> Option<PreviewUpdate> {
+        let same_active = self
+            .active
+            .as_ref()
+            .map(|s| s.prompt_id == prompt_id)
+            .unwrap_or(false);
+        if !same_active {
+            if self.active.is_some() {
+                if let Some(slot) = self.held.iter_mut().find(|s| s.prompt_id == prompt_id) {
+                    slot.last_target = target.to_string();
+                    slot.focus_pid = focus_pid.or(slot.focus_pid);
+                    slot.updated_at = Instant::now();
+                } else {
+                    let mut slot = PreviewSlot::new(prompt_id, focus_pid);
+                    slot.last_target = target.to_string();
+                    self.held.push(slot);
+                }
+                return None;
+            }
+            let mut slot = PreviewSlot::new(prompt_id, focus_pid);
+            slot.last_target = target.to_string();
+            let effective = target.to_string();
+            let (delete_chars, insert_text) = live_preview_delta("", &effective);
+            self.active = Some(slot);
+            return Some(PreviewUpdate {
+                prompt_id: prompt_id.to_string(),
+                delete_chars,
+                insert_text,
+                effective,
+            });
+        }
+        let slot = self.active.as_mut()?;
+        slot.focus_pid = focus_pid.or(slot.focus_pid);
+        slot.last_target = target.to_string();
+        slot.updated_at = Instant::now();
+        let effective = slot.effective_preview_text(target);
+        if slot.inserted == effective {
+            return None;
+        }
+        let (delete_chars, insert_text) = live_preview_delta(&slot.inserted, &effective);
+        Some(PreviewUpdate {
+            prompt_id: prompt_id.to_string(),
+            delete_chars,
+            insert_text,
+            effective,
+        })
+    }
+
+    fn confirm_preview(&mut self, prompt_id: &str, effective: &str) {
+        if let Some(slot) = self.slot_mut(prompt_id) {
+            slot.inserted = effective.to_string();
+        }
+    }
+
+    /// Atomically consume preview state for the final text. Focus state holds
+    /// inject_lock so Enter cannot interleave.
+    fn take_for_final(&mut self, prompt_id: &str, text: &str) -> FinalPlan {
+        let active_matches = self
+            .active
+            .as_ref()
+            .map(|s| s.prompt_id == prompt_id)
+            .unwrap_or(false);
+        if active_matches {
+            let slot = self.active.take().unwrap();
+            let (preview_submitted, delete_chars, final_text) = if slot.submitted {
+                let delete = slot.inserted.chars().count();
+                let final_trimmed = text.trim();
+                let boundary = sent_boundary_byte_index(&slot.sent_text, final_trimmed);
+                let suffix = trim_continuation(&final_trimmed[boundary..]).to_string();
+                (true, delete, suffix)
+            } else {
+                (false, slot.inserted.chars().count(), text.to_string())
+            };
+            let promote = self.promote_held();
+            return FinalPlan {
+                preview_submitted,
+                delete_chars,
+                text: final_text,
+                promote,
+            };
+        }
+        if let Some(pos) = self.held.iter().position(|s| s.prompt_id == prompt_id) {
+            self.held.remove(pos);
+            return FinalPlan {
+                preview_submitted: false,
+                delete_chars: 0,
+                text: text.to_string(),
+                promote: None,
+            };
+        }
+        FinalPlan {
+            preview_submitted: false,
+            delete_chars: 0,
+            text: text.to_string(),
+            promote: None,
+        }
+    }
+
+    /// Clear one prompt's state without Backspaces (terminal status, focus loss).
+    fn reset_terminal(&mut self, prompt_id: &str) -> Option<PreviewUpdate> {
+        let active_matches = self
+            .active
+            .as_ref()
+            .map(|s| s.prompt_id == prompt_id)
+            .unwrap_or(false);
+        if active_matches {
+            self.active = None;
+            return self.promote_held();
+        }
+        if let Some(pos) = self.held.iter().position(|s| s.prompt_id == prompt_id) {
+            self.held.remove(pos);
+        }
+        None
+    }
+
+    /// Connection drop / wake: clear all tracking without touching the field.
+    fn reset_all(&mut self) {
+        self.active = None;
+        self.held.clear();
     }
 }
 
@@ -326,9 +505,7 @@ fn prompt_focus(state: &Arc<AppState>, prompt_id: &str) -> Option<FocusSnapshot>
 
 fn clear_live_state_only(state: &Arc<AppState>, prompt_id: &str) {
     let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
-    if g.prompt_id.as_deref() == Some(prompt_id) {
-        g.reset();
-    }
+    let _ = g.reset_terminal(prompt_id);
 }
 
 async fn cancel_for_focus_loss(state: &Arc<AppState>, prompt_id: &str) {
@@ -865,6 +1042,7 @@ impl AppState {
                 action,
                 press_id: Some(press_id),
                 hold_ms: if via_hold { None } else { Some(0) },
+                gesture: None,
             };
             self.ws
                 .send(voiceinput_protocol::msg::ClientToServer::Button(payload));
@@ -929,6 +1107,7 @@ impl AppState {
                 action,
                 press_id: Some(press_id),
                 hold_ms: Some(hold_ms),
+                gesture: None,
             };
             self.ws
                 .send(voiceinput_protocol::msg::ClientToServer::Button(payload));
@@ -1020,6 +1199,10 @@ impl AppState {
             runtime.pending_focus = None;
             runtime.focus_cancelled = None;
         }
+        self.live_preview
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_all();
         self.mutate_ui(|ui| ui.capture = CaptureUi::Off);
         self.capture.system_wake();
         if let Ok(mut svc) = self.hotkey.lock() {
@@ -1030,6 +1213,10 @@ impl AppState {
 
     pub fn on_ws_disconnected(&self) {
         self.connected.store(false, Ordering::Relaxed);
+        self.live_preview
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_all();
         let active = {
             let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             let had = runtime.has_active_stream();
@@ -1189,6 +1376,8 @@ fn handle_engine_event(state: &Arc<AppState>, event: EngineEvent) {
                 Activation::Commands => StartedReason::ServerRequest,
                 Activation::Button => StartedReason::Button,
                 Activation::Hotkey => StartedReason::Hotkey,
+                Activation::Enrollment => StartedReason::ServerRequest,
+                Activation::Unknown => StartedReason::ServerRequest,
             };
             let payload = AudioBeginPayload {
                 stream_id: stream_id.clone(),
@@ -1200,6 +1389,8 @@ fn handle_engine_event(state: &Arc<AppState>, event: EngineEvent) {
                 pre_roll_ms: Some(pre_roll_ms),
                 resume_of_stream_id: None,
                 language_hint: Some(cfg.language.preferred.clone()),
+                input_device: None,
+                session_id: None,
             };
             state
                 .ws
@@ -1214,6 +1405,8 @@ fn handle_engine_event(state: &Arc<AppState>, event: EngineEvent) {
                         Activation::Commands => "commands",
                         Activation::Button => "button",
                         Activation::Hotkey => "hotkey",
+                        Activation::Enrollment => "enrollment",
+                        Activation::Unknown => "unknown",
                     },
                     native_channels
                 ),
@@ -1324,6 +1517,23 @@ pub async fn handle_server_message(state: Arc<AppState>, msg: ServerToClient) {
         ServerToClient::Language(payload) => handle_language(&state, payload),
         ServerToClient::Error(payload) => handle_error(&state, payload),
         ServerToClient::Pong(_) => {}
+        ServerToClient::DevicesList(_)
+        | ServerToClient::PromptSegment(_)
+        | ServerToClient::EnrollText(_)
+        | ServerToClient::EnrollProgress(_)
+        | ServerToClient::EnrollDone(_)
+        | ServerToClient::EnrollApproveRequired(_)
+        | ServerToClient::EnrollApproved(_)
+        | ServerToClient::BiometricLock(_)
+        | ServerToClient::BiometricState(_)
+        | ServerToClient::BiometricResult(_)
+        | ServerToClient::BiometricDisabledSet(_)
+        | ServerToClient::BiometricTestReady(_)
+        | ServerToClient::BiometricTestResult(_)
+        | ServerToClient::ArchiveStorageSet(_)
+        | ServerToClient::ArchiveStorageChanged(_)
+        | ServerToClient::ArchivePending(_)
+        | ServerToClient::ArchiveCleared(_) => {}
     }
 }
 
@@ -1731,24 +1941,16 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     }
     let expected_focus_pid = expected_focus.as_ref().map(|f| f.pid);
     let _guard = state.inject_lock.lock().await;
-    let (delete_chars, insert_text) = {
+    let update = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
-        if g.prompt_id.as_deref() != Some(payload.prompt_id.as_str()) {
-            let old = std::mem::take(&mut g.inserted);
-            g.prompt_id = Some(payload.prompt_id.clone());
-            g.submitted = false;
-            g.sent_text.clear();
-            g.last_target = target.clone();
-            live_preview_delta(&old, &target)
-        } else {
-            g.last_target = target.clone();
-            let effective = g.effective_preview_text(&target);
-            if g.inserted == effective {
-                return;
-            }
-            live_preview_delta(&g.inserted, &effective)
-        }
+        g.update_preview(&payload.prompt_id, &target, expected_focus_pid)
     };
+    let Some(update) = update else {
+        // Held behind another active prompt (MAC-01) or no change.
+        return;
+    };
+    let delete_chars = update.delete_chars;
+    let insert_text = update.insert_text.clone();
     let injector = Arc::clone(&state.injector);
     let insert_clone = insert_text.clone();
     let report = match tokio::task::spawn_blocking(move || {
@@ -1765,10 +1967,7 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     };
     if report.ok {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
-        if g.prompt_id.as_deref() == Some(payload.prompt_id.as_str()) {
-            let effective = g.effective_preview_text(&target);
-            g.inserted = effective;
-        }
+        g.confirm_preview(&payload.prompt_id, &update.effective);
     } else if report.error.as_deref() == Some("focus_lost")
         && !focus_matches_current(expected_focus.as_ref())
     {
@@ -1789,26 +1988,32 @@ async fn handle_preview(state: &Arc<AppState>, payload: PreviewPayload) {
     );
 }
 
-async fn clear_live_preview(state: &Arc<AppState>, prompt_id: &str) {
-    let expected_focus = prompt_focus(state, prompt_id);
-    let expected_pid = expected_focus.as_ref().map(|f| f.pid);
-    let _guard = state.inject_lock.lock().await;
-    let delete_chars = {
+async fn inject_promoted_preview(state: &Arc<AppState>, promote: PreviewUpdate) {
+    let expected_pid = prompt_focus(state, &promote.prompt_id)
+        .as_ref()
+        .map(|f| f.pid);
+    let injector = Arc::clone(&state.injector);
+    let insert = promote.insert_text.clone();
+    let delete = promote.delete_chars;
+    let report = tokio::task::spawn_blocking(move || {
+        injector.replace_live(delete, &insert, expected_pid)
+    })
+    .await;
+    if matches!(report, Ok(ref r) if r.ok) {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
-        if g.prompt_id.as_deref() == Some(prompt_id) {
-            let n = g.inserted.chars().count();
-            g.reset();
-            n
-        } else {
-            0
-        }
+        g.confirm_preview(&promote.prompt_id, &promote.effective);
+    }
+}
+
+async fn clear_live_preview(state: &Arc<AppState>, prompt_id: &str) {
+    // MAC-02: terminal status clears tracking without Backspaces; the typed
+    // preview stays in the user's field, and any held prompt becomes active.
+    let promote = {
+        let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
+        g.reset_terminal(prompt_id)
     };
-    if delete_chars > 0 && focus_matches_current(expected_focus.as_ref()) {
-        let injector = Arc::clone(&state.injector);
-        let _ = tokio::task::spawn_blocking(move || {
-            injector.replace_live(delete_chars, "", expected_pid)
-        })
-        .await;
+    if let Some(p) = promote {
+        inject_promoted_preview(state, p).await;
     }
 }
 
@@ -1841,10 +2046,13 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
     // concurrently either marks the prompt submitted before this reset (suffix path)
     // or sees a cleared state afterwards (no-op), never both "not submitted" and a
     // later re-injection of the same prompt.
-    let (preview_submitted, preview_delete, final_text) = {
+    let plan = {
         let mut g = state.live_preview.lock().unwrap_or_else(|e| e.into_inner());
         g.take_for_final(&payload.prompt_id, &payload.text)
     };
+    let preview_submitted = plan.preview_submitted;
+    let preview_delete = plan.delete_chars;
+    let final_text = plan.text.clone();
     if preview_submitted && final_text.is_empty() {
         if preview_delete > 0 {
             let injector = Arc::clone(&state.injector);
@@ -1878,6 +2086,9 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
                 error: None,
             });
         });
+        if let Some(promote) = plan.promote {
+            inject_promoted_preview(state, promote).await;
+        }
         return;
     }
     if !payload.inject {
@@ -1964,6 +2175,9 @@ async fn handle_text(state: &Arc<AppState>, payload: TextPayload) {
     state
         .ws
         .send(voiceinput_protocol::msg::ClientToServer::TextAck(ack));
+    if let Some(promote) = plan.promote.clone() {
+        inject_promoted_preview(state, promote).await;
+    }
     state.mutate_ui(|ui| {
         ui.last_text = Some(LastTextUi {
             prompt_id: payload.prompt_id.clone(),
@@ -2062,6 +2276,8 @@ fn map_stop_reason(reason: StopReason) -> AudioEndReason {
         StopReason::CommandsDisabled | StopReason::ServerShutdown => AudioEndReason::ServerRequest,
         StopReason::Muted => AudioEndReason::Muted,
         StopReason::Error => AudioEndReason::Error,
+        StopReason::Enrollment => AudioEndReason::ServerRequest,
+        StopReason::Unknown => AudioEndReason::Error,
     }
 }
 
@@ -2353,81 +2569,192 @@ mod focus_tests {
         assert!(snap.matches(&app(111, None)));
     }
 
+    fn active_effective(s: &LivePreviewState, target: &str) -> String {
+        s.active
+            .as_ref()
+            .map(|slot| slot.effective_preview_text(target))
+            .unwrap_or_default()
+    }
+
     #[test]
     fn submitted_preview_continues_after_enter_and_tolerates_asr_revisions() {
-        let mut s = LivePreviewState {
-            prompt_id: Some("p1".into()),
-            inserted: "Первое сообщение".into(),
-            submitted: false,
-            sent_text: String::new(),
-            last_target: "Первое сообщение".into(),
-        };
+        let mut s = LivePreviewState::default();
+        let u = s
+            .update_preview("p1", "Первое сообщение", Some(1))
+            .expect("typed");
+        s.confirm_preview("p1", &u.effective);
         assert_eq!(s.mark_submitted().as_deref(), Some("p1"));
-        assert!(s.inserted.is_empty());
+        assert!(s.active.as_ref().unwrap().inserted.is_empty());
         assert!(s.is_submitted_for("p1"));
         assert!(!s.is_submitted_for("p2"));
-        assert_eq!(s.effective_preview_text("Первое сообщение"), "");
+        assert_eq!(active_effective(&s, "Первое сообщение"), "");
         assert_eq!(
-            s.effective_preview_text("Первое сообщение, второе"),
+            active_effective(&s, "Первое сообщение, второе"),
             "второе"
         );
-        // финальный ASR вставил слово внутри уже отправленной части — продолжения нет
-        assert_eq!(s.effective_preview_text("Первое изменённое сообщение"), "");
+        assert_eq!(active_effective(&s, "Первое изменённое сообщение"), "");
         assert_eq!(
-            s.effective_preview_text("Первое изменённое сообщение. Второе"),
+            active_effective(&s, "Первое изменённое сообщение. Второе"),
             "Второе"
         );
-        // повторное нажатие без нового текста ничего не меняет
         assert_eq!(s.mark_submitted(), None);
-        // продолжение допечатано и отправлено вторым Enter
-        s.inserted = "второе".into();
-        s.last_target = "Первое сообщение, второе".into();
+        s.confirm_preview("p1", "второе");
+        s.active.as_mut().unwrap().last_target = "Первое сообщение, второе".into();
         assert_eq!(s.mark_submitted().as_deref(), Some("p1"));
-        assert!(s.inserted.is_empty());
-        assert_eq!(s.effective_preview_text("Первое сообщение, второе"), "");
+        assert!(s.active.as_ref().unwrap().inserted.is_empty());
+        assert_eq!(active_effective(&s, "Первое сообщение, второе"), "");
         assert_eq!(
-            s.effective_preview_text("Первое сообщение, второе. Третье"),
+            active_effective(&s, "Первое сообщение, второе. Третье"),
             "Третье"
         );
-        // новый промпт начинается с чистого состояния
-        s.reset();
-        s.prompt_id = Some("p2".into());
-        s.inserted = "y".into();
+        s.reset_all();
+        let u2 = s.update_preview("p2", "y", Some(1)).expect("typed");
+        assert_eq!(u2.insert_text, "y");
         assert!(!s.is_submitted_for("p2"));
-        assert_eq!(s.effective_preview_text("y"), "y");
+        assert_eq!(active_effective(&s, "y"), "y");
     }
 
     #[test]
     fn quick_enter_and_final_race_orders_do_not_duplicate() {
         let sent = "тестовый промт";
         let final_text = "Тестовый промт.";
-        // Enter первым: финал не вставляет уже отправленное
-        let mut a = LivePreviewState {
-            prompt_id: Some("p1".into()),
-            inserted: sent.into(),
-            submitted: false,
-            sent_text: String::new(),
-            last_target: sent.into(),
-        };
+        let mut a = LivePreviewState::default();
+        let u = a.update_preview("p1", sent, None).unwrap();
+        a.confirm_preview("p1", &u.effective);
         assert_eq!(a.mark_submitted().as_deref(), Some("p1"));
-        let (submitted, delete, inject) = a.take_for_final("p1", final_text);
-        assert!(submitted);
-        assert_eq!(delete, 0);
-        assert!(inject.is_empty());
+        let plan = a.take_for_final("p1", final_text);
+        assert!(plan.preview_submitted);
+        assert_eq!(plan.delete_chars, 0);
+        assert!(plan.text.is_empty());
         assert_eq!(a.mark_submitted(), None);
-        // Финал первым: preview заменён финалом один раз, поздний Enter — no-op
-        let mut b = LivePreviewState {
-            prompt_id: Some("p1".into()),
-            inserted: sent.into(),
-            submitted: false,
-            sent_text: String::new(),
-            last_target: sent.into(),
-        };
-        let (submitted, delete, inject) = b.take_for_final("p1", final_text);
-        assert!(!submitted);
-        assert_eq!(delete, sent.chars().count());
-        assert_eq!(inject, final_text);
+
+        let mut b = LivePreviewState::default();
+        let u = b.update_preview("p1", sent, None).unwrap();
+        b.confirm_preview("p1", &u.effective);
+        let plan = b.take_for_final("p1", final_text);
+        assert!(!plan.preview_submitted);
+        assert_eq!(plan.delete_chars, sent.chars().count());
+        assert_eq!(plan.text, final_text);
         assert_eq!(b.mark_submitted(), None);
+    }
+
+    fn apply_update(field: &mut String, upd: &PreviewUpdate) {
+        let mut chars: Vec<char> = field.chars().collect();
+        let keep = chars.len().saturating_sub(upd.delete_chars);
+        chars.truncate(keep);
+        field.clear();
+        field.extend(chars);
+        field.push_str(&upd.insert_text);
+    }
+
+    /// Simulates the field operations of handle_preview/handle_text.
+    fn simulate(mut state: LivePreviewState, events: Vec<(&str, &str, Option<&str>)>) -> (String, usize) {
+        let mut field = String::new();
+        let mut backspaces = 0usize;
+        for (kind, payload, arg) in events {
+            match kind {
+                "preview" => {
+                    if let Some(u) = state.update_preview(payload, payload, None) {
+                        backspaces += u.delete_chars;
+                        apply_update(&mut field, &u);
+                        state.confirm_preview(payload, &u.effective);
+                    }
+                }
+                "text" => {
+                    let plan = state.take_for_final(payload, arg.unwrap_or(payload));
+                    if plan.delete_chars > 0 {
+                        backspaces += plan.delete_chars;
+                        let mut chars: Vec<char> = field.chars().collect();
+                        let keep = chars.len().saturating_sub(plan.delete_chars);
+                        chars.truncate(keep);
+                        field = chars.into_iter().collect();
+                    }
+                    field.push_str(&plan.text);
+                    if let Some(p) = plan.promote {
+                        backspaces += p.delete_chars;
+                        apply_update(&mut field, &p);
+                        state.confirm_preview(&p.prompt_id, &p.effective);
+                    }
+                }
+                "terminal" => {
+                    if let Some(p) = state.reset_terminal(payload) {
+                        backspaces += p.delete_chars;
+                        apply_update(&mut field, &p);
+                        state.confirm_preview(&p.prompt_id, &p.effective);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (field, backspaces)
+    }
+
+    #[test]
+    fn mac01_preview_b_held_until_a_final_gives_a_then_b() {
+        let state = LivePreviewState::default();
+        let (field, _) = simulate(
+            state,
+            vec![
+                ("preview", "First prompt", None),
+                ("preview", "Second prompt", None),
+                ("text", "First prompt", Some("First prompt.")),
+                ("preview", "Second prompt", None),
+                ("text", "Second prompt", Some("Second prompt.")),
+            ],
+        );
+        assert_eq!(field, "First prompt.Second prompt.");
+    }
+
+    #[test]
+    fn mac01_final_a_then_preview_b_starts_from_empty_inserted() {
+        let state = LivePreviewState::default();
+        let (field, _) = simulate(
+            state,
+            vec![
+                ("preview", "Alpha", None),
+                ("preview", "Beta", None),
+                ("text", "Alpha", Some("Alpha")),
+                ("preview", "Beta", None),
+                ("text", "Beta", Some("Beta")),
+            ],
+        );
+        assert_eq!(field, "AlphaBeta");
+    }
+
+    #[test]
+    fn mac02_resets_without_backspaces() {
+        let mut state = LivePreviewState::default();
+        let u = state.update_preview("p1", "draft", None).unwrap();
+        state.confirm_preview("p1", &u.effective);
+        let promote = state.reset_terminal("p1");
+        assert!(promote.is_none());
+        assert!(state.active.is_none());
+        let mut field = "Important existing paragraph".to_string();
+        // next prompt previews after reset must start from empty inserted -> zero Backspaces
+        let u2 = state.update_preview("p2", "hi", None).unwrap();
+        assert_eq!(u2.delete_chars, 0);
+        apply_update(&mut field, &u2);
+        state.confirm_preview("p2", &u2.effective);
+        state.reset_all();
+        let u3 = state.update_preview("p3", "x", None).unwrap();
+        assert_eq!(u3.delete_chars, 0);
+    }
+
+    #[test]
+    fn mac02_disconnect_during_preview_then_new_prompt_zero_backspaces() {
+        assert_eq!(
+            simulate(
+                LivePreviewState::default(),
+                vec![
+                    ("preview", "draft", None),
+                    ("reset_all", "", None),
+                    ("preview", "new", None),
+                    ("text", "new", Some("new")),
+                ],
+            )
+            .1,
+            0
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -57,6 +58,9 @@ pub struct RawChunk {
     pub channels: u16,
     pub samples_f32: Vec<f32>,
     pub start_frame: u64,
+    /// MAC-E1: stream-open generation; stale chunks from a paused/dropped
+    /// cpal stream are discarded so they cannot duplicate audio.
+    pub open_generation: u64,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -162,6 +166,7 @@ fn open_cpal_stream(
     device_id: Option<&str>,
     chunk_tx: SyncSender<RawChunk>,
     start_frame_counter: Arc<Mutex<u64>>,
+    open_generation: Arc<std::sync::atomic::AtomicU64>,
 ) -> Result<OpenedStream, CaptureError> {
     let host = cpal::default_host();
     let (device, is_default) = select_input_device(&host, device_id)?;
@@ -178,15 +183,16 @@ fn open_cpal_stream(
     let config: cpal::StreamConfig = supported.into();
     let tx = chunk_tx;
     let counter = start_frame_counter;
+    let generation = open_generation;
     let err_fn = |err| {
         logger::warn("capture.stream_error", format!("error={err}"));
     };
     let stream = match format {
-        SampleFormat::F32 => build_typed::<f32>(&device, &config, tx, counter, err_fn),
-        SampleFormat::I16 => build_typed::<i16>(&device, &config, tx, counter, err_fn),
-        SampleFormat::U16 => build_typed::<u16>(&device, &config, tx, counter, err_fn),
-        SampleFormat::I32 => build_typed::<i32>(&device, &config, tx, counter, err_fn),
-        SampleFormat::F64 => build_typed::<f64>(&device, &config, tx, counter, err_fn),
+        SampleFormat::F32 => build_typed::<f32>(&device, &config, tx, counter, generation, err_fn),
+        SampleFormat::I16 => build_typed::<i16>(&device, &config, tx, counter, generation, err_fn),
+        SampleFormat::U16 => build_typed::<u16>(&device, &config, tx, counter, generation, err_fn),
+        SampleFormat::I32 => build_typed::<i32>(&device, &config, tx, counter, generation, err_fn),
+        SampleFormat::F64 => build_typed::<f64>(&device, &config, tx, counter, generation, err_fn),
         other => Err(CaptureError::UnsupportedFormat(format!("{other:?}"))),
     }?;
     stream
@@ -226,6 +232,7 @@ fn build_typed<T>(
     config: &cpal::StreamConfig,
     tx: SyncSender<RawChunk>,
     counter: Arc<Mutex<u64>>,
+    open_generation: Arc<std::sync::atomic::AtomicU64>,
     err_fn: impl FnMut(cpal::StreamError) + Send + 'static,
 ) -> Result<Stream, CaptureError>
 where
@@ -256,11 +263,13 @@ where
                     }
                 };
                 let samples: Vec<f32> = data.iter().map(|s| f32::from_sample(*s)).collect();
+                let generation = open_generation.load(Ordering::SeqCst);
                 let _ = tx.try_send(RawChunk {
                     sample_rate,
                     channels,
                     samples_f32: samples,
                     start_frame: start,
+                    open_generation: generation,
                 });
             },
             err_fn,
@@ -378,6 +387,7 @@ struct CaptureEngine {
     raw_stream: Option<Stream>,
     raw_info: Option<(u32, u16)>,
     next_frame_counter: Arc<Mutex<u64>>,
+    raw_generation: Arc<std::sync::atomic::AtomicU64>,
     idle_resampler: Option<StreamResampler>,
     pre_roll: PreRollRing,
     archive: Arc<Mutex<ArchiveRing>>,
@@ -406,6 +416,7 @@ impl CaptureEngine {
             raw_stream: None,
             raw_info: None,
             next_frame_counter: Arc::new(Mutex::new(0)),
+            raw_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             idle_resampler: None,
             pre_roll: PreRollRing::new(pre_roll_ms),
             archive,
@@ -427,10 +438,12 @@ impl CaptureEngine {
         if self.raw_stream.is_some() {
             return Ok(());
         }
+        self.raw_generation.fetch_add(1, Ordering::SeqCst);
         let opened = open_cpal_stream(
             self.config.capture.device.as_deref(),
             self.raw_tx.clone(),
             Arc::clone(&self.next_frame_counter),
+            Arc::clone(&self.raw_generation),
         )?;
         let (rate, channels) = (opened.sample_rate, opened.channels);
         {
@@ -462,10 +475,15 @@ impl CaptureEngine {
     }
 
     fn close_raw(&mut self) {
-        if self.raw_stream.take().is_some() {
+        if let Some(stream) = self.raw_stream.take() {
+            // MAC-E1: pause before dropping; cpal 0.15 keeps a callback/stream
+            // cycle for non-default devices, so dropping alone leaves it running.
+            let _ = stream.pause();
+            drop(stream);
             logger::info("capture.mic_close", "поток микрофона закрыт");
             let _ = self.out_tx.send(EngineEvent::MicClosed);
         }
+        self.raw_generation.fetch_add(1, Ordering::SeqCst);
         self.raw_info = None;
         self.idle_resampler = None;
         if !self.strategy.is_warm() {
@@ -786,7 +804,13 @@ impl CaptureEngine {
                 break;
             }
             match self.raw_rx.recv_timeout(Duration::from_millis(15)) {
-                Ok(chunk) => self.handle_chunk(chunk),
+                Ok(chunk) => {
+                    if chunk.open_generation
+                        == self.raw_generation.load(Ordering::SeqCst)
+                    {
+                        self.handle_chunk(chunk);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     std::thread::sleep(Duration::from_millis(20));
@@ -956,6 +980,7 @@ pub async fn test_microphone(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        let _ = stream.pause();
         drop(stream);
         let _ = level_tx.send(0.0);
         Ok(())
