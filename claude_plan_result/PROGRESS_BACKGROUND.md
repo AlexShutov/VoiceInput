@@ -45,3 +45,10 @@
 - ENG-01/02/13: partial-leak с overlap span ±300 мс и без после полной фразы; команды без span не режутся; first-token exact, stop требует паузы/конца фразы, запрет пересечения .?!; тесты добавлены. ENG-07/08/09/10/11/12: FSM→Idle на FinalizeStarted, deadline владельца, silence/max при source_lost, слово-таймеры держат запись, frame watchdog, cursor двигается на finalize.
 - PUCK-01/Q-02: USB кнопка активна; toggle `down → up{toggle}(no-op) → down`; тест обновлён. HUB-22 power_source в battery; HUB-28/29 дефолты en/английские фразы/`allowed_languages:["en"]`; HUB-39 manual_explicit; HUB-41 стабильные tie-break с last_seen_ms/id; HUB-55 формат языка в крейте + значение в хабе. Тесты хаба принудительно используют русский словарь в common для старых сценариев.
 - Сервер после блока: 76 lib + 3 migrations + 17 mock_flows + остальные зелёные.
+
+## W1 (Mac) — блокеры закрыты
+
+- MAC-01/02: `LivePreviewState` переписан на слоты по `prompt_id` (active + held), B-превью удерживается до финала A, новый промпт стартует с пустого inserted, сбросы (disconnect/wake/focus loss/terminal) без Backspace, хранятся focus_pid/время; интеграция в handle_preview/handle_text/clear_live_preview/disconnect/wake; 4 новых теста (MAC-01 два сценария, MAC-02 reset/disconnect). План 03§3.5 уже исправлен.
+- MAC-E1: `RawChunk.open_generation`, генерация в CaptureEngine/callback, discard старых чанков, `stream.pause()` в close_raw и test_microphone, cpal обновлён 0.15→0.16.0 (Cargo.lock).
+- mac-client: 107 Rust тестов зелёные; `npm run build` (tsc+vite) зелёный.
+- Не сделано из Mac W1 (важно, для последующих волн/ручных проверок): MAC-E2/E3/E5 логика среза архива по потокам (частично существовала), MAC-03..09/12..18/24/43..45 детальные доработки хоткея/инъекции, UI Voice Lock/Archive панели, MAC-50 muted/язык из hello_ok, MAC-E21..E63 minor-список, тесты UI новых панелей. Остаются в списке открытых для W2/W5.
