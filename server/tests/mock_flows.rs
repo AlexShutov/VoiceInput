@@ -640,7 +640,7 @@ async fn puck_stereo_commands_and_usb_button() {
         .expect("asr asset");
     assert_eq!(asr["channels"], json!(1));
 
-    // USB puck button tap must not start recording (phrases only on USB).
+    // PUCK-01: USB puck button is active and starts recording inside the commands stream.
     puck.send_env(
         "button",
         None,
@@ -654,9 +654,16 @@ async fn puck_stereo_commands_and_usb_button() {
     .await;
     let got = client.drain(400).await;
     assert!(
-        !got.iter().any(|e| e.typ == "recording.started"),
-        "USB puck button must not start recording"
+        got.iter().any(|e| e.typ == "recording.started"),
+        "USB puck button must start recording (PUCK-01)"
     );
+    puck.send_env(
+        "cancel",
+        None,
+        &voiceinput_protocol::msg::CancelPayload { prompt_id: None },
+    )
+    .await;
+    let _ = client.drain(300).await;
     // Muted USB puck rejected on next audio.begin with error muted.
     puck.send_env(
         "mute.set",

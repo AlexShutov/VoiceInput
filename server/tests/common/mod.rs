@@ -69,6 +69,27 @@ pub async fn spawn_with_engine<F: FnOnce(&mut Config)>(
     cfg.logging.file_enabled = false;
     cfg.logging.level = "warn".into();
     cfg.audio.max_queued_audio_ms = 15_000;
+    // Tests exercise the legacy Russian command vocabulary explicitly; hub defaults are English.
+    cfg.asr.default_language = "ru".into();
+    cfg.asr.allowed_languages = vec!["ru".into()];
+    cfg.dictation.commands = vec![
+        "начало промпта".into(),
+        "начала промпта".into(),
+        "начало промта".into(),
+        "начала промта".into(),
+    ];
+    cfg.dictation.stop_commands = vec![
+        "конец промпта".into(),
+        "конец промта".into(),
+        "конец промт".into(),
+        "конец промпт".into(),
+    ];
+    cfg.dictation.auto_enter_commands = vec![
+        "конец промпта и ввод".into(),
+        "конец промта и ввод".into(),
+        "конец промпта ввод".into(),
+        "конец промта ввод".into(),
+    ];
     cfg.dictation.min_prompt_ms = 150;
     cfg.dictation.pre_roll_ms_clients = 250;
     cfg.dictation.pre_roll_ms_puck = 1000;

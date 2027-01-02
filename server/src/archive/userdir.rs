@@ -78,7 +78,7 @@ pub fn append_daily_entry(
                 .filter(|c| !c.is_empty())
                 .map(|c| format!(": {c}"))
                 .unwrap_or_default();
-            format!("[{stamp}] [не распознано{suffix}]\n\n")
+            format!("[{stamp}] [not recognized{suffix}]\n\n")
         }
     };
     let _guard = DAILY_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -91,7 +91,41 @@ pub fn append_daily_entry(
     Ok(path)
 }
 
+/// Replace destination with `src` atomically: rename over target (same fs),
+/// fallback copy + fsync + rename for cross-filesystem moves. Unlike
+/// `relocate_file` an existing destination is overwritten (HUB-1).
+pub fn replace_file(src: &Path, dst: &Path) -> io::Result<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::rename(src, dst).is_ok() {
+        if let Some(parent) = dst.parent()
+            && let Ok(dirf) = File::open(parent)
+        {
+            let _ = dirf.sync_all();
+        }
+        return Ok(());
+    }
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    let name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("archive");
+    let tmp = parent.join(format!(".{name}.replace.{}.tmp", std::process::id()));
+    fs::copy(src, &tmp)?;
+    if let Ok(f) = OpenOptions::new().write(true).open(&tmp) {
+        let _ = f.sync_all();
+    }
+    fs::rename(&tmp, dst)?;
+    if let Ok(dirf) = File::open(parent) {
+        let _ = dirf.sync_all();
+    }
+    let _ = fs::remove_file(src);
+    Ok(())
+}
+
 /// Atomic move across the same or different filesystems; creates destination directories.
+/// Keeps an existing destination (used for legacy migration).
 pub fn relocate_file(src: &Path, dst: &Path) -> io::Result<()> {
     if src == dst {
         return Ok(());
@@ -128,8 +162,24 @@ pub fn relocate_file(src: &Path, dst: &Path) -> io::Result<()> {
 /// `~/Documents/voice/input/YYYY-MM-DD/<HHMMSS>_<id>{,_asr}.{flac,wav}` and
 /// population of daily transcript files for already transcribed prompts.
 pub fn migrate_legacy_layout(paths: &ResolvedPaths, db: &Db) -> usize {
+    // One-shot migration guarded by settings.layout_migrated (HUB-2): never
+    // recompute paths for already migrated rows, even after TZ/prompts_dir change.
+    if db
+        .get_setting("layout_migrated")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        == Some(true)
+    {
+        return 0;
+    }
     let Ok(rows) = db.prompts_for_asset_migration() else {
         return 0;
+    };
+    let legacy_root = paths.audio_dir.join("prompts");
+    let is_legacy = |rel: &str| -> bool {
+        let cur = resolve_rel(paths, rel);
+        cur.starts_with(&legacy_root) || rel.replace('\\', "/").contains("audio/prompts/")
     };
     let mut migrated = 0usize;
     for row in rows {
@@ -138,7 +188,9 @@ pub fn migrate_legacy_layout(paths: &ResolvedPaths, db: &Db) -> usize {
         let mut changed = false;
         let mut old_dirs: Vec<PathBuf> = Vec::new();
 
-        if let Some(rel) = row.archive_path.as_deref() {
+        if let Some(rel) = row.archive_path.as_deref()
+            && is_legacy(rel)
+        {
             let cur = resolve_rel(paths, rel);
             let ext = cur
                 .extension()
@@ -165,7 +217,9 @@ pub fn migrate_legacy_layout(paths: &ResolvedPaths, db: &Db) -> usize {
                 }
             }
         }
-        if let Some(rel) = row.asr_audio_path.as_deref() {
+        if let Some(rel) = row.asr_audio_path.as_deref()
+            && is_legacy(rel)
+        {
             let cur = resolve_rel(paths, rel);
             let target = asr_path(paths, row.started_at_ms, &row.id);
             if cur != target && (cur.exists() || target.exists()) {
@@ -205,6 +259,7 @@ pub fn migrate_legacy_layout(paths: &ResolvedPaths, db: &Db) -> usize {
             tracing::warn!(prompt_id = %row.id, error = %e, "daily transcript write failed");
         }
     }
+    let _ = db.put_setting("layout_migrated", &serde_json::json!(true), crate::util::now_ms());
     if migrated > 0 {
         tracing::info!(
             migrated,
@@ -271,7 +326,7 @@ mod tests {
         assert_eq!(content.matches("\n\n").count(), 2);
         let failed = append_daily_entry(&paths, ms, None, Some("asr_error")).unwrap();
         let content = fs::read_to_string(&failed).unwrap();
-        assert!(content.contains(&format!("[{stamp}] [не распознано: asr_error]\n\n")));
+        assert!(content.contains(&format!("[{stamp}] [not recognized: asr_error]\n\n")));
     }
 
     #[test]

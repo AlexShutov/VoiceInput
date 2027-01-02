@@ -173,6 +173,52 @@ impl ArchiveManager {
         self.paths.tmp_dir.join(format!("{prompt_id}.upload.tmp"))
     }
 
+    /// Unique per-request temp upload path with a cleanup guard in the HTTP layer (HUB-64).
+    pub fn unique_tmp_upload_path(&self, prompt_id: &str) -> PathBuf {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        self.paths
+            .tmp_dir
+            .join(format!("{prompt_id}.{n}.{}.upload.tmp", std::process::id()))
+    }
+
+    /// Repair rows whose archive file hash differs from the stored `archive_sha256` (HUB-1).
+    pub fn repair_archive_hashes(&self) -> usize {
+        let Ok(rows) = self.db.prompts_for_hash_repair() else {
+            return 0;
+        };
+        let mut repaired = 0usize;
+        for (id, rel, stored_sha, stored_size) in rows {
+            let path = userdir::resolve_rel(&self.paths, &rel);
+            if !path.exists() {
+                continue;
+            }
+            let Ok((sha, size)) = sha256_file(&path) else {
+                continue;
+            };
+            if stored_sha.as_deref() != Some(sha.as_str()) || stored_size != Some(size) {
+                tracing::warn!(
+                    prompt_id = %id,
+                    stored_sha = ?stored_sha,
+                    actual_sha = %sha,
+                    stored_size = ?stored_size,
+                    actual_size = size,
+                    "archive hash mismatch repaired"
+                );
+                if self
+                    .db
+                    .update_archive_hash(&id, &sha, size, now_ms())
+                    .is_ok()
+                {
+                    repaired += 1;
+                }
+            }
+        }
+        repaired
+    }
+
     /// Write server-side archive from recorded stream (FLAC lossless) and asr_mono.wav.
     pub fn write_stream_archive(
         &self,
@@ -306,7 +352,14 @@ impl ArchiveManager {
                 prompt_row.status
             )));
         }
-        // Idempotent re-upload with same sha256.
+        let stored_archive_path = self
+            .db
+            .asset_rows(prompt_id)
+            .ok()
+            .flatten()
+            .and_then(|r| r.archive_path);
+        // Idempotent re-upload with same sha256. If the file is missing on disk
+        // (deleted via RUNBOOK) restore it from this upload (HUB-66).
         if prompt_row.archive.sha256.as_deref() == Some(sha256.as_str())
             && prompt_row.archive.available
         {
@@ -315,20 +368,15 @@ impl ArchiveManager {
                 .codec
                 .clone()
                 .unwrap_or_else(|| "flac".into());
-            let existing_path = self
-                .db
-                .asset_rows(prompt_id)
-                .ok()
-                .flatten()
-                .and_then(|r| r.archive_path)
-                .unwrap_or_else(|| {
-                    let p =
-                        self.archive_path_for(prompt_id, prompt_row.started_at_ms, &existing_codec);
-                    self.relative_path(&p)
-                });
+            let existing_rel = stored_archive_path.clone().unwrap_or_else(|| {
+                let p =
+                    self.archive_path_for(prompt_id, prompt_row.started_at_ms, &existing_codec);
+                self.relative_path(&p)
+            });
+            let existing_abs = userdir::resolve_rel(&self.paths, &existing_rel);
             let info = ArchiveRecord {
                 source: "client_upload".into(),
-                path_rel: existing_path,
+                path_rel: existing_rel.clone(),
                 codec: existing_codec,
                 sample_rate: prompt_row.archive.sample_rate.unwrap_or(16_000),
                 channels: prompt_row.archive.channels.unwrap_or(1),
@@ -340,11 +388,23 @@ impl ArchiveManager {
                 size_bytes: prompt_row.archive.size_bytes.unwrap_or(size_bytes),
                 sha256,
             };
-            let _ = fs::remove_file(tmp_path);
+            if existing_abs.exists() {
+                let _ = fs::remove_file(tmp_path);
+                return Ok(UploadOutcome {
+                    mismatch: prompt_row.archive.archive_mismatch.unwrap_or(false),
+                    info,
+                    replaced: false,
+                });
+            }
+            if let Ok(f) = OpenOptions::new().write(true).open(tmp_path) {
+                let _ = f.sync_all();
+            }
+            userdir::replace_file(tmp_path, &existing_abs)
+                .map_err(|e| ArchiveError::Storage(e.to_string()))?;
             return Ok(UploadOutcome {
                 mismatch: prompt_row.archive.archive_mismatch.unwrap_or(false),
                 info,
-                replaced: false,
+                replaced: true,
             });
         }
         let (codec, sample_rate, channels, bits, duration_ms) = if is_flac {
@@ -375,27 +435,33 @@ impl ArchiveManager {
                 self.cfg.storage.max_archive_duration_ms
             )));
         }
-        let target = self.archive_path_for(prompt_id, prompt_row.started_at_ms, codec);
-        let other = self.archive_path_for(
-            prompt_id,
-            prompt_row.started_at_ms,
-            if codec == "wav" { "flac" } else { "wav" },
-        );
+        // HUB-3: derive target directory/stem from the stored archive_path so a
+        // TZ or prompts_dir change does not orphan the old server file.
+        let old_abs = stored_archive_path
+            .as_deref()
+            .map(|rel| userdir::resolve_rel(&self.paths, rel));
+        let target = if let Some(cur) = old_abs.as_ref().filter(|p| p.parent().is_some()) {
+            cur.with_extension(codec)
+        } else {
+            self.archive_path_for(prompt_id, prompt_row.started_at_ms, codec)
+        };
+        let other = target.with_extension(if codec == "wav" { "flac" } else { "wav" });
         let dir = target
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| userdir::date_dir(&self.paths, prompt_row.started_at_ms));
         fs::create_dir_all(&dir).map_err(|e| ArchiveError::Storage(e.to_string()))?;
-        // fsync uploaded tmp, then atomic move into the user Documents day folder.
+        // fsync uploaded tmp, then replace the server-side 16 kHz archive atomically (HUB-1).
         if let Ok(f) = OpenOptions::new().write(true).open(tmp_path) {
             let _ = f.sync_all();
         }
-        userdir::relocate_file(tmp_path, &target)
+        userdir::replace_file(tmp_path, &target)
             .map_err(|e| ArchiveError::Storage(e.to_string()))?;
         if let Ok(dirf) = fs::File::open(&dir) {
             let _ = dirf.sync_all();
         }
         let _ = fs::remove_file(&other);
+        let old_to_remove = old_abs.filter(|p| *p != target && p != &other);
         let stream_ms = prompt_row.duration_ms.unwrap_or(0);
         let mismatch = if stream_ms > 0 {
             let delta = (duration_ms as f64 - stream_ms as f64).abs();
@@ -417,6 +483,11 @@ impl ArchiveManager {
         self.db
             .replace_archive_meta(prompt_id, &info, mismatch, now_ms())
             .map_err(|e| ArchiveError::Storage(e.to_string()))?;
+        if let Some(old) = old_to_remove
+            && old.exists()
+        {
+            let _ = fs::remove_file(&old);
+        }
         Ok(UploadOutcome {
             info,
             mismatch,

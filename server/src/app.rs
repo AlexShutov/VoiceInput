@@ -85,6 +85,10 @@ pub async fn build_app_with(
         tracing::info!(migrated, "legacy prompt audio migrated to Documents layout");
     }
     let archive = Arc::new(ArchiveManager::new(cfg.clone(), paths.clone(), db.clone()));
+    let repaired = archive.repair_archive_hashes();
+    if repaired > 0 {
+        tracing::warn!(repaired, "repaired archive hash mismatches at startup");
+    }
     let (engine, engine_join) = start_engine(
         cfg.clone(),
         paths.clone(),
