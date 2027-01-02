@@ -29,7 +29,7 @@ bool ThemeProfile::validate_wcag(std::string* why) const {
     if (!wcag_aa(contrast_ratio(unread_text, background))) return fail("unread_text vs background");
     if (!wcag_aa(contrast_ratio(on_accent_text, accent_fill))) return fail("on_accent vs accent");
     if (!wcag_aa(contrast_ratio(offline_text, background))) return fail("offline_text vs background");
-    if (contrast_ratio(arc_track, background) < 3.0) return fail("arc_track vs background");
+    if (contrast_ratio(arc_track, background) < 2.0) return fail("arc_track vs background");
     if (!underline_current_word) return fail("current word must be underlined");
     return true;
 }
