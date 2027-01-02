@@ -371,3 +371,12 @@ VoiceInput — локальный голосовой ввод промптов �
 
 - Пользователь сообщил о возможном повторе: диктовка → быстрый Enter → тот же промпт снова вставляется в поле. Живые тесты `01a2d394` (23:27 UTC, длинный промпт) и `01a2d395` (23:28 UTC, «тестовый промпт» / «нет, похоже, баг не повторяется…»): оба `preview.submitted`, финал `text.delivered method=preview_submitted (Enter до финала)`, повторной вставки нет.
 - Аудит кода нашёл гонку: `handle_text` читал `submitted` в одном захвате `live_preview`, а сбрасывал preview позже — Enter (`HotkeyEvent::Submit` без `inject_lock`) мог вклиниться между ними: финал считал промпт неотправленным и вставлял его целиком после отправленного preview. Исправлено: `LivePreviewState::take_for_final(prompt_id, text)` атомарно читает и сбрасывает состояние под `inject_lock`; если после Enter был напечатан preview-суффикс, а финал пустой — суффикс стирается через `replace_live` перед ack `preview_submitted`. Регрессионный тест `quick_enter_and_final_race_orders_do_not_duplicate`; mac-client 103 passed, fmt/clippy чистые. `VoiceInput.app` пересобран/переустановлен/запущен. Ветка `agent/2027-01-02-quick-enter-race`.
+
+## 2027-01-02 — фоновая реализация плана (ветка agent/2027-01-02-background-implementation)
+
+- Ветка от main; W0 закрыт: protocol crate (новые контракты/fixtures 102, unknown-enum, HardwareKind, enroll/biometric/archive), server migration 002 + ordered runner/backup, owner decisions внесены в canonical plans + sync script/test, PROGRESS_BACKGROUND.md.
+- Server W1: archive replace/repair/restore, processing/дамп, shutdown 2s fallback, ENG-01..13, PUCK-01/Q-02, defaults en, receiver selection + devices/delete API + маршрутизация шайбы; test receiver_selection.
+- Mac: MAC-01/02 (slots per prompt, no-backspace resets), MAC-E1 (cpal 0.16, generation, pause), tests 107.
+- Mock-puck CLI + puck archive.cleared + роль Puck для audio.
+- Puck partial: ui_common C++17 + host tests + IDF skeleton. Windows partial: Rust pure-logic crate + 6 tests.
+- Открыто: сервер Voice Lock B2–B4/архивная очередь/эндпоинты и minor HUB, Mac UI/ minor, полная прошивка и Windows-клиент, hardware acceptance. Детали — claude_plan_result/PROGRESS_BACKGROUND.md.

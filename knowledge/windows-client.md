@@ -23,3 +23,7 @@
 
 - Live-печать паритетна macOS (решение W-02): `preview` печатается Unicode-печатью в фокусное поле (суффикс/замена бэкспейсами), финальный `text` заменяет черновик без дублей, failed/cancelled очищает; при смене фокуса — HUD. Close 4413 `server_shutdown`: обработать `recording.finalized` (`error.code=server_shutdown`) перед переподключением с backoff. Язык сверяется с `hello_ok.allowed_languages` (откат на первый разрешённый, в MVP `en`). Токен копируется вручную из `~/Library/Application Support/VoiceInputServer/config.toml` (`client_token`); CLI `voice-input-server tokens` умеет только `generate`/`check` (существующие токены не печатает). IP MacBook предпочтителен (статический DHCP-резерв); `.local` — опция при работающем mDNS. Клиентский resume аудио-потока вне MVP. Интеграция с шайбой (сектор `win`) — P5b шайбы после W0–W3; шайба P0–P4 от Windows не зависит.
 - Контракты Rust, события, тесты, приёмка — `plans/windows-client/04-contracts-tests.md`; проверка в LAN с MacBook (этап M5).
+
+## Обновление 2027-01-02 (фоновая реализация)
+
+- Создан Rust-крейт `windows-client/src-tauri` с чистой логикой preview/hotkey (MAC-01/02, WIN-01/02/03, Q-26), 6 тестов. Tauri/WASAPI/Win32/UIPI и остальные пункты W0–W7 — открыто.

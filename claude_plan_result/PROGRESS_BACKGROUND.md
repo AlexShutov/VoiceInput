@@ -65,3 +65,13 @@
 
 - mock-puck CLI (`server/src/bin/mock-puck.rs`): подключение `/ws/puck`, hello с virtual card, archive.storage.status/set, приём archive.pending → скачивание по HTTP (Authorization: Puck token; сервер расширен на роль Puck в get_audio_inner) → temp+fsync+rename+read-back SHA → archive.ack, локальный ledger JSONL, clear по epoch/доставкам → archive.cleared (добавлен в PuckToServer + фикстура), stdin/script управления картой; 2 unit-теста зелёные. Ручная проверка end-to-end с хабом остаётся (нужен запущенный хаб + прибитый prompt).
 - Прошивка шайбы: создан host-testable C++17 `device_s3/firmware/components/ui_common` (ThemeProfile WCAG Q-21, TeleprompterModel VL-7/Q-24, RevisionFlag/LockCache/PendingKeyStore/ArchiveCard VL-5/VL-6/Q-20/PUCK-32/33) + `tests/ui_host` (CMake + g++/clang++ тесты зелёные), минимальный ESP-IDF скелет (`firmware/CMakeLists.txt`, `main/*`, `idf_component.yml`). Полная прошивка P0–P8 (драйверы ES7210/LCD/AMOLED/QMI8658A, LVGL экраны, Wi-Fi/BLE, NVS, сборка IDF) НЕ реализована — требует железа/тулчейна и отдельной работы; зафиксировано как ручной/открытый список.
+
+## W4 (Windows) — частичная реализация
+
+- Создан `windows-client/src-tauri` (Rust lib, компилируется/тестируется на хосте): `preview.rs` — порт MAC-01/02 + WIN-02/Q-26 (слоты по prompt_id, удержание B до финала A, дельта-хвост только изменённого хвоста, сбросы без Backspace); `hotkey.rs` — WIN-01 (hold правого Ctrl: черновик в HUD, поле только на отпускании; tap/toggle — живой превью), press_id/hold_ms/via_hold, ack `preview_submitted` (WIN-03). 6 тестов зелёные.
+- НЕ реализовано: Tauri 2 UI/трей/настройки, WASAPI/WASAPI COM event-driven, Win32 инъекция/UIPI/буфер с ExcludeClipboardContentFromMonitorProcessing, activity/focus snapshot/HUD, диаграмма W0–W7, Voice Lock UI/teleprompter reducer Windows, сборка Windows CI (нет Windows-машины). Ручной список в итоговом отчёте.
+
+## Финальные ворота этой сессии
+
+- Прогоны: protocol cargo test (17+6+6), server cargo test (76 lib + migrations/archive_upload/mock_flows/receiver_selection/http_limits/real_mlx отдельным прогоном зелёный), mac-client cargo test (107) + npm run build, windows cargo test (6), ui_host CMake test, scripts/test_plan_sync.py + plan_sync check.
+- Открытые крупные пункты плана (не закрыты полностью): серверный Voice Lock B2–B4 (enrollment-конвейер/биометрические окна/пороги/калибровка G-Mac/эндпоинты/хранилище voiceprints кроме схемы), архив карты на сервере (очередь доставок/эндпоинты), Hermes cursor/retention/minor HUB, install/doctor/mDNS/config migration, Mac UI Voice Lock/Archive и minor-список, полная прошивка ESP-IDF, полный Windows-клиент W0–W7, интеграционная приёмка на железе (G-Mac/G-Puck/G-Win).

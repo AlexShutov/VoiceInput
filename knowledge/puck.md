@@ -34,3 +34,7 @@ PINMAP по схеме Rev1.1 и BSP: `device_s3/firmware/docs/PINMAP.md`.
 - Wi-Fi WS-клиент к серверу, кадры, реконнект, провижининг, NVS.
 - BLE — только канал управления/пробуждения (не аудио): ESP32-S3 не поддерживает LE Audio, сырой PCM по BLE на пределе.
 - Future hooks for Room Audio Hub (Pi 5) — `plans/device_s3/07-ambient-future-hooks.md`; контракты модулей, тесты, этапы — `plans/device_s3/08-contracts-tests-milestones.md`.
+
+## Обновление 2027-01-02 (фоновая реализация)
+
+- Добавлен host-testable C++17 `device_s3/firmware/components/ui_common` (ThemeProfile WCAG Q-21, TeleprompterModel VL-7/Q-24, RevisionFlag/LockCache/PendingKeyStore/ArchiveCard) с CMake-тестами `tests/ui_host`; минимальный ESP-IDF скелет. Полная прошивка P0–P8 и сборка IDF для обеих плат — ручной шаг (нет железа/тулчейна в фоновом прогоне).
