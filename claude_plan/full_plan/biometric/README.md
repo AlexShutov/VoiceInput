@@ -54,3 +54,7 @@ Language: docs English; product UI/prompts English.
 8. Docs sync per audit `05_audit_2027-01-01.md`: consolidated docs/03/knowledge/PLAN/Dock fixed; remaining canonical protocol/server/mac-client/device_s3 contract updates are part of B1 (see `04` §5 OPEN rows).
 9. **GLM 5.4 Max re-review of the consolidated plan (round 2)** prepared: `glm_review/PROMPTS.md` + `round2_*` parts (survey parts ~15–20k tokens each, portable ARCHITECT HANDOFF between new sessions; final pass gets whole plan and writes rewritten files to `final/`). Run before coding; updated UI/receiver requirements are also mirrored in `claude_plan/` for Claude frontier-model review.
 10. Calibration B7 on hardware for both microphones/thresholds; AMOLED screen power/wake measurements; no anti-spoofing/replay protection in v1; optional diagnostic mode, template adaptation/anti-spoofing later; Windows client later.
+
+## Решения владельца 2027-01-02
+
+Все блокеры VL-1..VL-7 и вопросы Q-08..Q-19 закрыты решениями в приложении к `02_plan.md` (раздел «Решения владельца 2027-01-02»); см. также `claude_plan_result/BACKGROUND_WORK_PLAN_RU.md` §0. Кратко: live timestamps замеряются/заменяются `transcribe_file` на кольцевом срезе ~3 с; uncertain=hold→prior; хвост `[T−1.5,T]` и insufficient emit; гибридный enrollment-поток; хаб владеет lock_enabled с ревизией; pending delete и pending_store ключа; текст enrollment 65–75 слов с порогами из одной константы; имена/палитра/телепромптер шайбы и Clear archive по Q-20..Q-24; mock-puck CLI для G-Mac.

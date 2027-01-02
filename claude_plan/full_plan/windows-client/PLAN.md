@@ -76,3 +76,14 @@ ws.rs ──► ClientState ──► tray UI + окно настроек
 - `03-activity-hotkeys-injection.md` — `GetLastInputInfo`, хоткей WH_KEYBOARD_LL/RegisterHotKey, вставка SendInput/буфер, UIPI, права микрофона.
 - `04-contracts-tests.md` — Rust/Tauri контракты, конфиг, тесты, критерии приёмки, этапы.
 - `05-detailed-implementation-plan.md` — подробный план реализации: паритет с Mac, системные методы Win32/WASAPI, фокус/live-preview/вставка/UIPI, сон/пробуждение, фаза W6 Voice Lock/Archive UI, тесты и приёмка.
+
+## Решения владельца 2027-01-02 (Windows)
+
+- **WIN-01 вариант (a)**: в режиме удержания правого Ctrl черновики показываются в HUD, печать в поле — только после отпускания клавиши; живая печать остаётся для тапа/переключения.
+- **WIN-02**: перенести алгоритм Mac (`mark_submitted`, `effective_preview_text`, `take_for_final`, `sent_boundary_byte_index`) и его тесты в Windows-клиент; после Enter во время превью продолжение печатается/вставляется в финале, не теряется.
+- **Q-25**: при смене окна диктовку довести до конца без вставки; текст в буфер обмена + уведомление; одно правило Mac/Windows.
+- **Q-26**: дельта-хвост на обеих ОС: финальная правка меняет только отличающийся хвост черновика (число Backspace = длине изменённого хвоста); буфер/paste только для промптов без черновика; ack `unicode_typing`.
+- **Q-27**: Windows-клиент делается последним, но сразу со всеми фичами, включая Voice Lock/W6 (протоколы, сервер, Mac и шайба к старту готовы); отметку post-v1 не ставим.
+- **Q-02/WIN-08/09**: кнопка `down/up{gesture}`, `press_id`/`hold_ms` обязательны для `up`, `via_hold` в контракте действий.
+- **WIN-03..14/19/23/25/30/42/59/60**: `text.ack.method:"preview_submitted"` допустим; две очереди control/audio (control never dropped); свой magic `dwExtraInfo` для игнорирования только собственных инъекций; `GetAsyncKeyState` + WTS session lock для hold; focus snapshot по `GetAncestor(GA_ROOT)`+owner chain; HUD `WS_EX_NOACTIVATE`/click-through; буфер исключает историю/облако (ExcludeClipboardContentFromMonitorProcessing/CanIncludeInClipboardHistory=0/CanUploadToCloudClipboard=0), один DIB-формат и лимит ~64 MiB; recover только на RESUMEAUTOMATIC; 32-bit tick wrap; один monotonic clock.
+- **W0–W7**: скелет/трей/настройки на английском, `client_id` в `%LOCALAPPDATA%` (не roaming), DPAPI для токена, WebView2 проверка до окна, автозапуск; WS/состояние/активность с контрактами W0; WASAPI COM event-driven shared, таблица HRESULT→CaptureError, смена/потеря устройства, Bluetooth cold, MMCSS, `pre_roll_ms=250` для commands `audio.begin`; архив нативный до 2 каналов/96 кГц с кольцом и заголовками `X-Audio-Sha256`/`X-Client-Id`, retry кэша; UI/настройки; Voice Lock W6 полностью (teleprompter reducer на общих фикстурах, гибридный enrollment, HUD-состояния, удаление/отключение `win_mic`, archive UI, пороги per-source); приёмка на двух ПК/RDP/Win+L/UAC/Bluetooth/Smart App Control.
