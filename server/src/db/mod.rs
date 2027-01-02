@@ -950,6 +950,44 @@ impl Db {
         Ok(())
     }
 
+    pub fn puck_selected_client(&self, device_id: &str) -> DbResult<Option<String>> {
+        let conn = self.lock();
+        let v: Option<Option<String>> = conn
+            .query_row(
+                "SELECT selected_client_id FROM pucks WHERE device_id=?1",
+                params![device_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.flatten())
+    }
+
+    pub fn set_puck_selected(
+        &self,
+        device_id: &str,
+        selected_client_id: Option<&str>,
+        now: u64,
+    ) -> DbResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE pucks SET selected_client_id=?2, selection_counter=selection_counter+1, last_seen_ms=?3 WHERE device_id=?1",
+            params![device_id, selected_client_id, now as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_client(&self, client_id: &str) -> DbResult<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let rows = tx.execute("DELETE FROM clients WHERE client_id=?1", params![client_id])?;
+        tx.execute(
+            "UPDATE pucks SET selected_client_id=NULL, selection_counter=selection_counter+1 WHERE selected_client_id=?1",
+            params![client_id],
+        )?;
+        tx.commit()?;
+        Ok(rows > 0)
+    }
+
     pub fn update_puck_zone(&self, device_id: &str, zone: &str, now: u64) -> DbResult<()> {
         let conn = self.lock();
         conn.execute(

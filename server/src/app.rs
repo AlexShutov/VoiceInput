@@ -14,7 +14,7 @@ use axum::extract::Request;
 use axum::http::header;
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -38,6 +38,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/search", get(http_api::search))
         .route("/api/v1/export.jsonl", get(http_api::export_jsonl))
         .route("/api/v1/clients", get(http_api::list_clients))
+        .route("/api/v1/clients/{id}", delete(http_api::delete_client))
+        .route("/api/v1/devices", get(http_api::list_devices))
         .route("/api/v1/pucks", get(http_api::list_pucks))
         .route("/api/v1/target", post(http_api::post_target))
         .route("/api/v1/language", post(http_api::post_language))

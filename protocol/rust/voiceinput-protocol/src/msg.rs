@@ -844,7 +844,7 @@ pub struct PuckHello {
     pub capabilities: Option<PuckCapabilities>,
     #[serde(default)]
     pub activation_caps: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub selected_client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted: Option<bool>,
@@ -957,7 +957,7 @@ pub struct DeviceEntry {
 pub struct DevicesListPayload {
     #[serde(default)]
     pub devices: Vec<DeviceEntry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub selected_client_id: Option<String>,
     #[serde(default)]
     pub revision: u64,
@@ -1574,7 +1574,7 @@ pub struct HelloOkPayload {
     pub server_caps: Option<ServerCaps>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<DeviceEntry>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub selected_client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,

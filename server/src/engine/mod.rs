@@ -28,7 +28,7 @@ use tokio::sync::{mpsc, oneshot};
 use voiceinput_protocol::audio::AudioFrameHeader;
 use voiceinput_protocol::http::{ActiveSourceDto, ClientStatus, PuckStatus};
 use voiceinput_protocol::msg::{
-    Activation, ActivationConfig, ActivityPayload, AudioBeginPayload, AudioEndPayload,
+    DeviceEntry, DevicesListPayload, Activation, ActivationConfig, ActivityPayload, AudioBeginPayload, AudioEndPayload,
     AudioEndReason, BatteryState, ButtonAction, ButtonPayload, CancelPayload, CaptureStartPayload,
     CaptureStopPayload, ClientHello, DeliveryStatus, ErrorDetail, ErrorPayload, HelloOkPayload,
     HubState, LanguagePayload, MuteSetPayload, OsKind, PowerSource, PreferencesSet, PreviewPayload,
@@ -171,6 +171,7 @@ pub enum EngineCmd {
         prompt_id: String,
     },
     Ext(ExtCmd),
+    DeleteClient { client_id: String, reply: tokio::sync::oneshot::Sender<bool> },
     Tick,
     Query {
         reply: oneshot::Sender<EngineSnapshot>,
@@ -249,6 +250,7 @@ pub struct EngineSnapshot {
     pub active_sessions: u32,
     pub jobs_queued: u32,
     pub supervisor: Option<crate::asr::supervisor::SupervisorSnapshot>,
+    pub devices: Vec<DeviceEntry>,
 }
 
 #[derive(Clone)]
@@ -481,6 +483,12 @@ impl EngineHandle {
         self.ext(ExtCmd::ArchiveAck { source, payload }).await;
     }
 
+    pub async fn delete_client(&self, client_id: String) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.send(EngineCmd::DeleteClient { client_id, reply: tx }).await;
+        rx.await.unwrap_or(false)
+    }
+
     pub async fn bad_frame_limit(&self, source: SourceKey, stream_id: String) {
         self.send(EngineCmd::BadFrameLimit { source, stream_id })
             .await;
@@ -594,6 +602,7 @@ struct PuckEntry {
     last_seen_ms: u64,
     last_ip: Option<String>,
     capturing: bool,
+    selected_client_id: Option<String>,
 }
 
 impl PuckEntry {
@@ -716,6 +725,7 @@ struct Engine {
     current_source: Option<(SourceKind, String)>,
     last_target_broadcast: Option<TargetRef>,
     last_state_broadcast: Option<StatePayload>,
+    devices_revision: u64,
     streams: HashMap<String, StreamState>,
     stream_aliases: HashMap<String, String>,
     capture_requests: HashMap<SourceKey, CaptureRequest>,
@@ -840,8 +850,14 @@ impl Engine {
                         last_seen_ms: r.last_seen_ms,
                         last_ip: r.last_ip,
                         capturing: false,
+                        selected_client_id: None,
                     },
                 );
+            }
+        }
+        for (id, p) in pucks.iter_mut() {
+            if let Ok(Some(sel)) = db.puck_selected_client(id) {
+                p.selected_client_id = Some(sel);
             }
         }
         let routing = RoutingManager::new(&cfg.routing);
@@ -866,6 +882,7 @@ impl Engine {
             current_source: None,
             last_target_broadcast: None,
             last_state_broadcast: None,
+            devices_revision: 1,
             streams: HashMap::new(),
             stream_aliases: HashMap::new(),
             capture_requests: HashMap::new(),
@@ -1106,6 +1123,10 @@ impl Engine {
             } => self.handle_frame(source, stream_id, header, pcm),
             EngineCmd::AudioEnd { source, payload } => self.handle_audio_end(source, payload).await,
             EngineCmd::Button { source, payload } => self.handle_button(source, payload).await,
+            EngineCmd::DeleteClient { client_id, reply } => {
+                let removed = self.delete_client_cmd(&client_id).await;
+                let _ = reply.send(removed);
+            }
             EngineCmd::Ext(cmd) => match cmd {
                 ExtCmd::SelectTargetPuck { source, payload } => self.select_target_puck(source, payload).await,
                 ExtCmd::EnrollBegin { source, payload } => self.enroll_begin(source, payload).await,
@@ -1209,9 +1230,9 @@ impl Engine {
                 receiver_select: Some(true),
                 biometric: Some(true),
             }),
-            devices: None,
+            devices: Some(self.device_entries()),
             selected_client_id: None,
-            revision: None,
+            revision: Some(self.devices_revision),
             archive_storage: None,
         }
     }
@@ -1257,9 +1278,9 @@ impl Engine {
                 receiver_select: Some(true),
                 biometric: Some(true),
             }),
-            devices: None,
-            selected_client_id: None,
-            revision: None,
+            devices: Some(self.device_entries()),
+            selected_client_id: entry.selected_client_id.clone(),
+            revision: Some(self.devices_revision),
             archive_storage: None,
         }
     }
@@ -1488,6 +1509,7 @@ impl Engine {
                     last_seen_ms: first_seen,
                     last_ip: None,
                     capturing: false,
+                    selected_client_id: None,
                 });
             if let Some(n) = &hello.name {
                 entry.name = n.clone();
@@ -1507,6 +1529,15 @@ impl Engine {
                 && let Some(v) = prefs.voice_commands
             {
                 entry.voice_commands_pref = Some(v);
+            }
+            if let Some(sel) = &hello.selected_client_id {
+                if voiceinput_protocol::ids::is_valid_uuid(sel) {
+                    if entry.selected_client_id.as_deref() != Some(sel.as_str()) {
+                        entry.selected_client_id = Some(sel.clone());
+                        self.devices_revision = self.devices_revision.wrapping_add(1).max(1);
+                        let _ = self.db.set_puck_selected(&device_id, Some(sel), now_w);
+                    }
+                }
             }
             entry.online = true;
             entry.conn_id = Some(conn_id);
@@ -1558,6 +1589,7 @@ impl Engine {
         self.apply_route_outcome(&outcome);
         self.reconcile_capture(now_c2);
         self.broadcast_state();
+        self.broadcast_devices_to_pucks();
         Ok(hello_ok)
     }
 
@@ -2012,7 +2044,79 @@ impl Engine {
             active_sessions: self.asr.active_sessions(),
             jobs_queued: self.asr.jobs_queued(),
             supervisor: self.asr.supervisor_status(),
+            devices: self.device_entries(),
         }
+    }
+
+    /// Stable receiver list (HUB-06): ordered by first registration (last_seen fallback), then client_id.
+    fn device_entries(&self) -> Vec<DeviceEntry> {
+        let mut entries: Vec<DeviceEntry> = self
+            .clients
+            .values()
+            .map(|c| DeviceEntry {
+                client_id: c.client_id.clone(),
+                name: c.name.clone(),
+                os: if c.os == "windows" { OsKind::Windows } else { OsKind::Macos },
+                zone: Some(c.zone.clone()),
+                online: c.online,
+                last_seen_ms: Some(c.last_seen_ms),
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            a.last_seen_ms
+                .unwrap_or(0)
+                .cmp(&b.last_seen_ms.unwrap_or(0))
+                .then_with(|| a.client_id.cmp(&b.client_id))
+        });
+        entries
+    }
+
+    fn devices_list_for_puck(&self, device_id: &str) -> DevicesListPayload {
+        let selected = self
+            .pucks
+            .get(device_id)
+            .and_then(|p| p.selected_client_id.clone());
+        DevicesListPayload {
+            devices: self.device_entries(),
+            selected_client_id: selected,
+            revision: self.devices_revision,
+            session_id: self.pucks.get(device_id).and_then(|p| p.session_id.clone()),
+        }
+    }
+
+    fn broadcast_devices_to_pucks(&mut self) {
+        let ids: Vec<String> = self
+            .pucks
+            .iter()
+            .filter(|(_, p)| p.online)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let payload = self.devices_list_for_puck(&id);
+            let e = env("devices.list", &payload);
+            let _ = self.send_env_to_source(
+                &SourceKey { kind: SourceKind::Puck, id },
+                &e,
+            );
+        }
+    }
+
+    pub async fn delete_client_cmd(&mut self, client_id: &str) -> bool {
+        let existed = self.clients.remove(client_id).is_some() || self.db.delete_client(client_id).unwrap_or(false);
+        let _ = self.db.delete_client(client_id);
+        for p in self.pucks.values_mut() {
+            if p.selected_client_id.as_deref() == Some(client_id) {
+                p.selected_client_id = None;
+            }
+        }
+        if existed {
+            self.devices_revision = self.devices_revision.wrapping_add(1).max(1);
+            self.recompute_routing(self.clock_ms());
+            self.reconcile_capture(self.clock_ms());
+            self.broadcast_devices_to_pucks();
+            self.broadcast_state();
+        }
+        existed
     }
 }
 
@@ -2435,11 +2539,18 @@ impl Engine {
         let now_c = now_c.max(self.clock_ms());
         let start_guard = self.cfg.dictation.start_guard_ms as u64 * 16;
         let raw_start = phrase.end_sample.saturating_add(start_guard);
-        let clients_v = self.route_clients();
-        let pucks_v = self.route_pucks();
-        let route = self
-            .routing
-            .recording_route(RecTrigger::Current, &clients_v, &pucks_v);
+        let source_hint = self
+            .streams
+            .get(canonical)
+            .map(|s| s.source.clone());
+        let route = match source_hint {
+            Some(ref src) => self.recording_route_for_source(src, RecTrigger::Current),
+            None => {
+                let clients_v = self.route_clients();
+                let pucks_v = self.route_pucks();
+                self.routing.recording_route(RecTrigger::Current, &clients_v, &pucks_v)
+            }
+        };
         let capacity = self.recording_capacity_samples();
         let (
             buffer,
@@ -2569,11 +2680,18 @@ impl Engine {
                 "another prompt is in progress",
             ));
         }
-        let clients_v = self.route_clients();
-        let pucks_v = self.route_pucks();
-        let route = self
-            .routing
-            .recording_route(RecTrigger::Current, &clients_v, &pucks_v);
+        let source_hint = self
+            .streams
+            .get(canonical)
+            .map(|s| s.source.clone());
+        let route = match source_hint {
+            Some(ref src) => self.recording_route_for_source(src, RecTrigger::Current),
+            None => {
+                let clients_v = self.route_clients();
+                let pucks_v = self.route_pucks();
+                self.routing.recording_route(RecTrigger::Current, &clients_v, &pucks_v)
+            }
+        };
         let capacity = self.recording_capacity_samples();
         let (
             buffer,
@@ -4789,7 +4907,98 @@ impl Engine {
     pub async fn biometric_test_begin(&mut self, source: SourceKey, _p: voiceinput_protocol::msg::BiometricTestBeginPayload) {
         self.send_error_to_source(&source, &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownType, "biometric test not implemented yet"));
     }
-    pub async fn select_target_puck(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::SelectTargetPayload) {
+    pub async fn select_target_puck(
+        &mut self,
+        source: SourceKey,
+        p: voiceinput_protocol::msg::SelectTargetPayload,
+    ) {
+        use voiceinput_protocol::msg::{SelectMode, SelectTargetPayload};
+        let payload = SelectTargetPayload { source: p.source.clone(), ..p };
+        if source.kind != SourceKind::Puck {
+            return;
+        }
+        if payload.mode != SelectMode::Explicit {
+            self.send_error_to_source(
+                &source,
+                &ProtocolError::bad_message("mode", "puck select_target requires explicit mode"),
+            );
+            return;
+        }
+        let Some(target) = payload.target_client_id.clone() else {
+            self.send_error_to_source(
+                &source,
+                &ProtocolError::bad_message("target_client_id", "target_client_id required"),
+            );
+            return;
+        };
+        if !self.clients.contains_key(&target) {
+            self.send_error_to_source(
+                &source,
+                &ProtocolError::new(voiceinput_protocol::ErrorCode::UnknownClient, "unknown client"),
+            );
+            return;
+        }
+        let Some(puck) = self.pucks.get_mut(&source.id) else {
+            return;
+        };
+        puck.selected_client_id = Some(target.clone());
+        self.devices_revision = self.devices_revision.wrapping_add(1).max(1);
+        let _ = self.db.set_puck_selected(&source.id, Some(&target), now_ms());
+        self.broadcast_devices_to_pucks();
+        // Q-04: explicit selection is a per-puck desire; it does not overwrite the global pin.
+        let _ = self.pucks.get(&source.id).map(|puck| puck.session_id.is_some());
+    }
+
+    fn apply_puck_selection(&self, source: &SourceKey, route: &mut RecordingRoute) {
+        if source.kind != SourceKind::Puck {
+            return;
+        }
+        let Some(sel) = self.pucks.get(&source.id).and_then(|p| p.selected_client_id.clone()) else {
+            return;
+        };
+        let Some(client) = self.clients.get(&sel) else {
+            return;
+        };
+        route.client_id = Some(sel);
+        route.zone = Some(client.zone.clone());
+        route.target_reason = if client.online { "puck_selected" } else { "puck_selected_offline" };
+    }
+
+    /// HUB-18: button one-shot prefers the selected online client, then an online client
+    /// in the puck zone, finally the selected offline client with an offline warning.
+    fn recording_route_for_source(&self, source: &SourceKey, trigger: RecTrigger<'_>) -> RecordingRoute {
+        let clients_v = self.route_clients();
+        let pucks_v = self.route_pucks();
+        let mut route = self.routing.recording_route(trigger, &clients_v, &pucks_v);
+        if source.kind == SourceKind::Puck {
+            if let Some(sel) = self.pucks.get(&source.id).and_then(|p| p.selected_client_id.clone()) {
+                if let Some(c) = self.clients.get(&sel) {
+                    if c.online {
+                        route.client_id = Some(sel);
+                        route.zone = Some(c.zone.clone());
+                        route.target_reason = "puck_selected";
+                        return route;
+                    }
+                }
+                let zone = self.pucks.get(&source.id).map(|p| p.zone.clone());
+                let online_in_zone = clients_v
+                    .iter()
+                    .find(|c| c.online && Some(c.zone.clone()) == zone);
+                if let Some(c) = online_in_zone {
+                    route.client_id = Some(c.id.clone());
+                    route.zone = Some(c.zone.clone());
+                    route.target_reason = "puck_zone_fallback";
+                    return route;
+                }
+                if let Some(c) = self.clients.get(&sel) {
+                    route.client_id = Some(sel);
+                    route.zone = Some(c.zone.clone());
+                    route.target_reason = "puck_selected_offline";
+                    return route;
+                }
+            }
+        }
+        route
     }
     pub async fn biometric_key(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricKeyPayload) {}
     pub async fn biometric_read(&mut self, _source: SourceKey, _p: voiceinput_protocol::msg::BiometricReadPayload) {}
