@@ -1,0 +1,38 @@
+# PROGRESS — фоновая реализация VoiceInput (ветка `agent/2027-01-02-background-implementation`)
+
+Дата старта: 2027-01-02. Источник истины: `claude_plan_result/BACKGROUND_WORK_PLAN_RU.md` (раздел 0 — решения владельца).
+Файл обновляется после каждого блока работы; служит передачей контекста.
+
+## Текущий статус
+
+- Ветка создана от `main` (`fd8acd5`).
+- Текущая волна: **W0** (контракты, решения в плане, protocol crate + фикстуры, миграции БД, mock-puck контракт).
+- Базовые тесты до изменений: protocol/props/fixtures зелёные; server тесты зелёные (см. прогоны ниже по ходу).
+
+## Принятые решения/допущения (сверх реестра, консервативно)
+
+- (заполняется по ходу)
+
+## Выполненные ID и коммиты
+
+- (заполняется по ходу)
+
+## Тесты
+
+- (заполняется по ходу)
+
+## Открытые проблемы / ручные проверки
+
+- Ручные проверки (железо/Windows/TCC) перечисляются по мере закрытия волн; фоновые агенты не блокируются на них.
+
+## Следующий шаг
+
+- W0: protocol crate расширения + фикстуры; миграции v2; план-синхронизация; затем W1.
+
+## W0 выполнен (2027-01-02)
+
+- Протокол: `protocol/rust/voiceinput-protocol` расширен по W0: unknown-enum фолбэки (HUB-10), `ErrorCode::Unknown`/`UnknownClient`/`EnrollFailed`/`PuckOffline`, `manual_explicit`/`manual_puck_receiver`, `SelectTarget.source`+`receiver_select`, `DeviceEntry`/`DevicesListPayload`, `hello_ok.devices/selected_client_id/revision`, `PuckHello` revisions/muted/hardware `HardwareKind`/optional battery/archive_storage, `battery.power_source`, `ButtonPayload.gesture`, `preview.revision/stable_chars/stable_words`, `prompt.segment`, `audio.begin.input_device/session_id`, все enroll/biometric/archive сообщения, формат языка только в крейте (HUB-55). Фикстуры перегенерированы (101 файл, en + один UTF-8), тест покрытия каждого варианта четырёх направлений. `cargo test` protocol: 17 unit + 6 proptest + 6 fixtures — зелёные.
+- БД: миграция 002 (per-puck selection/revisions, lock_registry, voiceprints, biometric_thresholds, archive_cards, archive_deliveries, prompts gaps/processing/archive_location, layout_migrated); упорядоченный раннер с транзакциями, бэкапом `*.bak.vN`, отказом на более новой версии. `server/tests/migrations.rs`: 3 теста зелёные; существующий db test обновлён на LATEST_VERSION.
+- План: решения владельца внесены в `plans/protocol/PLAN.md`, `plans/server/PLAN.md`, `plans/mac-client/{03,04}`, `plans/device_s3/PLAN.md`, `plans/windows-client/PLAN.md`, `plans/biometric/{README,02}` (включая контракт mock-puck CLI); исправлены противоречия MAC-51/E70/E71/E74 и §3.5 MAC-02; создан `plans/biometric/` (канонические копии) и скрипт `scripts/plan_sync.py` (+ тест `scripts/test_plan_sync.py`); копии синхронизированы.
+- Тесты после W0: protocol зелёный; server `cargo test` — 73 lib + 2 http_limits + 3 migrations + 17 mock_flows + 2 real_mlx (один real_mlx тест при параллельном запуске может быть чувствителен к железу; отдельный прогон зелёный).
+- Следующий шаг: W1 — сервер (HUB-1..8 и др., ENG-01..), Mac (MAC-01/02, MAC-E1..), UI Mac.
