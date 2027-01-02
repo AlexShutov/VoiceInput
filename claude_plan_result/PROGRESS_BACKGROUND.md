@@ -36,3 +36,12 @@
 - План: решения владельца внесены в `plans/protocol/PLAN.md`, `plans/server/PLAN.md`, `plans/mac-client/{03,04}`, `plans/device_s3/PLAN.md`, `plans/windows-client/PLAN.md`, `plans/biometric/{README,02}` (включая контракт mock-puck CLI); исправлены противоречия MAC-51/E70/E71/E74 и §3.5 MAC-02; создан `plans/biometric/` (канонические копии) и скрипт `scripts/plan_sync.py` (+ тест `scripts/test_plan_sync.py`); копии синхронизированы.
 - Тесты после W0: protocol зелёный; server `cargo test` — 73 lib + 2 http_limits + 3 migrations + 17 mock_flows + 2 real_mlx (один real_mlx тест при параллельном запуске может быть чувствителен к железу; отдельный прогон зелёный).
 - Следующий шаг: W1 — сервер (HUB-1..8 и др., ENG-01..), Mac (MAC-01/02, MAC-E1..), UI Mac.
+
+## W1 (сервер) — первый блок выполнен
+
+- HUB-1/2/3/66/repair: `replace_file`, миграция legacy один раз по `layout_migrated`, upload по сохранённому `archive_path`, восстановление удалённого файла, repair-проход при старте; тесты `archive_upload` (3) + `migrations` (3). HUB-54: маркер `[not recognized: code]`.
+- HUB-4/6/7: `mark_prompt_processing` до ASR, переочередь processing с путями после рестарта, дамп PCM в `audio/tmp/<id>` при ошибке архива и продолжение ASR.
+- HUB-5/ENG-04: shutdown ждёт фоновые финализации до 2 с, остаток завершает live-fallback; ENG-03/15 partial_words в fallback и при смене live-сессии; ENG-05/06 retry/wait MLX, таймаут max(10с, duration/5) с немедленным fallback.
+- ENG-01/02/13: partial-leak с overlap span ±300 мс и без после полной фразы; команды без span не режутся; first-token exact, stop требует паузы/конца фразы, запрет пересечения .?!; тесты добавлены. ENG-07/08/09/10/11/12: FSM→Idle на FinalizeStarted, deadline владельца, silence/max при source_lost, слово-таймеры держат запись, frame watchdog, cursor двигается на finalize.
+- PUCK-01/Q-02: USB кнопка активна; toggle `down → up{toggle}(no-op) → down`; тест обновлён. HUB-22 power_source в battery; HUB-28/29 дефолты en/английские фразы/`allowed_languages:["en"]`; HUB-39 manual_explicit; HUB-41 стабильные tie-break с last_seen_ms/id; HUB-55 формат языка в крейте + значение в хабе. Тесты хаба принудительно используют русский словарь в common для старых сценариев.
+- Сервер после блока: 76 lib + 3 migrations + 17 mock_flows + остальные зелёные.
